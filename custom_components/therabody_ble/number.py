@@ -25,7 +25,6 @@ class SmartGogglesDurationNumber(SmartGogglesEntity, NumberEntity):
     """Treatment duration in minutes."""
 
     _attr_translation_key = "duration"
-    _attr_icon = "mdi:timer-outline"
     _attr_native_min_value = MIN_DURATION_MINUTES
     _attr_native_max_value = MAX_DURATION_MINUTES
     _attr_native_step = 1

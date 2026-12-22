@@ -26,7 +26,6 @@ class SmartGogglesHeartRateSwitch(SmartGogglesEntity, SwitchEntity):
     """Toggle optical heart-rate collection during a treatment."""
 
     _attr_translation_key = "heart_rate_sensor"
-    _attr_icon = "mdi:heart-cog-outline"
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: SmartGogglesCoordinator) -> None:

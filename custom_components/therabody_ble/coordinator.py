@@ -470,7 +470,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         )
         if ble_device is None:
             raise HomeAssistantError(
-                "SmartGoggles is powered off. Hold the power button on the goggles for 2 seconds to turn it on, then try again."
+                "SmartGoggles is powered off. Turn it on with the power button on the goggles, then try again."
             )
 
         self._unlocked_event.clear()
@@ -490,7 +490,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             # Presence stays with the adverts: a busy mask is still in range.
             _LOGGER.debug("SmartGoggles connect failed: %s", err)
             raise HomeAssistantError(
-                "SmartGoggles is powered off or busy. Hold the power button on the goggles for 2 seconds to wake Bluetooth, make sure the Therabody app is closed, and try again."
+                "SmartGoggles is powered off or busy. Turn the goggles on with their power button, make sure the Therabody app is closed, and try again."
             ) from err
 
         try:
@@ -515,7 +515,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             if isinstance(err, (BleakError, TimeoutError, OSError)):
                 _LOGGER.debug("SmartGoggles handshake failed: %s", err)
                 raise HomeAssistantError(
-                    "SmartGoggles is powered off or busy. Hold the power button on the goggles for 2 seconds to wake Bluetooth, make sure the Therabody app is closed, and try again."
+                    "SmartGoggles is powered off or busy. Turn the goggles on with their power button, make sure the Therabody app is closed, and try again."
                 ) from err
             raise
 

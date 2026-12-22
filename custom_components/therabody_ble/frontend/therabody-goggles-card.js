@@ -345,6 +345,20 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       };
       this.shadowRoot.addEventListener("pointerup", release);
       this.shadowRoot.addEventListener("pointercancel", release);
+      // A mouse press that starts inside the card can end outside it, so also
+      // release on the window while the card is attached.
+      this._release = release;
+    }
+
+    connectedCallback() {
+      window.addEventListener("pointerup", this._release);
+      window.addEventListener("pointercancel", this._release);
+    }
+
+    disconnectedCallback() {
+      window.removeEventListener("pointerup", this._release);
+      window.removeEventListener("pointercancel", this._release);
+      this._release();
     }
 
     _onClick(ev) {
@@ -444,7 +458,7 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       } catch (err) {
         this._setNote(
           (err && err.message) ||
-            "Hold the power button on the goggles for 2 seconds to wake Bluetooth, then try again."
+            "Turn the goggles on with their power button, then try again."
         );
       } finally {
         this._busy = false;
@@ -571,7 +585,7 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
 
       const defaultSleepHint =
         !inRange && !running && !this._note
-          ? "Press the power button on the goggles for 2 seconds (or plug into USB-C) and Home Assistant connects automatically."
+          ? "Turn the goggles on with their power button (or plug into USB-C) and Home Assistant connects automatically."
           : this._note;
 
       this._paint(`

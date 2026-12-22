@@ -28,7 +28,7 @@
       }
     },
     "progress": {
-      "listening": "Listening for your SmartGoggles. Press its power button briefly to wake Bluetooth, and keep it near a Bluetooth adapter or proxy."
+      "listening": "Listening for your SmartGoggles. Turn it on with its power button, and keep it near a Bluetooth adapter or proxy."
     },
     "create_entry": {
       "ready": "{name} is ready. To add its card later, open a dashboard, choose Edit, then Add card, and pick SmartGoggles.",
@@ -40,7 +40,7 @@
       "already_in_progress": "Setup for this mask is already open in another window.",
       "no_bluetooth": "Home Assistant has no Bluetooth adapter or proxy yet. Add one, then try again. [Set up Bluetooth]({url})",
       "no_connectable_bluetooth": "Your Bluetooth proxies can listen, but none allow active connections. Turn on active connections on an ESPHome Bluetooth proxy or add a local Bluetooth adapter, then try again.",
-      "no_devices_found": "No SmartGoggles found nearby. Press its power button briefly to wake Bluetooth, move it closer to a Bluetooth adapter or proxy, then try again.",
+      "no_devices_found": "No SmartGoggles found nearby. Turn it on with its power button, move it closer to a Bluetooth adapter or proxy, then try again.",
       "not_supported": "This Bluetooth device is not a supported SmartGoggles model."
     }
   },

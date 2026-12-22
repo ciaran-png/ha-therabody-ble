@@ -40,7 +40,7 @@ Copy `custom_components/therabody_ble` into your Home Assistant `config/custom_c
 
 ## Setup
 
-1. Press the power button on your SmartGoggles briefly (or turn it on) near a Bluetooth adapter or ESPHome Bluetooth proxy.
+1. Turn your SmartGoggles on with the power button near a Bluetooth adapter or ESPHome Bluetooth proxy.
 2. Open **Settings > Devices and services**. Choose **Add** on the discovered **SmartGoggles** (or choose **Add integration** and search for **Therabody SmartGoggles BLE**).
 3. Last, Home Assistant offers to put the mask's card on a dashboard. Pick one, or **Not now**. The card is added at the end of the first view on that dashboard that can hold cards, and nothing else on the dashboard is changed. If that dashboard already has a card for this mask, nothing is added. Dashboards set up in YAML are not offered.
 4. Close the Therabody phone app while Home Assistant controls the mask. The goggles accept one Bluetooth connection at a time.
