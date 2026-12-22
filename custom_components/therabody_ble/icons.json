@@ -1,0 +1,79 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "charging": {
+        "default": "mdi:battery-charging"
+      },
+      "in_bluetooth_range": {
+        "default": "mdi:bluetooth-connect"
+      },
+      "treatment_running": {
+        "default": "mdi:meditation"
+      }
+    },
+    "button": {
+      "refresh_status": {
+        "default": "mdi:refresh"
+      },
+      "start_session": {
+        "default": "mdi:play-circle-outline"
+      },
+      "stop_session": {
+        "default": "mdi:stop-circle-outline"
+      }
+    },
+    "number": {
+      "duration": {
+        "default": "mdi:timer-outline"
+      }
+    },
+    "select": {
+      "heat_level": {
+        "default": "mdi:fire"
+      },
+      "mode": {
+        "default": "mdi:eye-circle-outline"
+      },
+      "vibration": {
+        "default": "mdi:vibrate"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "default": "mdi:battery"
+      },
+      "button_press_count": {
+        "default": "mdi:gesture-tap-button"
+      },
+      "chamber_state": {
+        "default": "mdi:airbag"
+      },
+      "elapsed_time": {
+        "default": "mdi:timer-sand"
+      },
+      "error": {
+        "default": "mdi:check-circle-outline"
+      },
+      "heart_rate": {
+        "default": "mdi:heart-pulse"
+      },
+      "heat_temperature": {
+        "default": "mdi:thermometer"
+      },
+      "last_seen": {
+        "default": "mdi:clock-check-outline"
+      },
+      "nearest_scanner": {
+        "default": "mdi:bluetooth-audio"
+      },
+      "signal_strength": {
+        "default": "mdi:wifi-strength-3"
+      }
+    },
+    "switch": {
+      "heart_rate_sensor": {
+        "default": "mdi:heart-cog-outline"
+      }
+    }
+  }
+}

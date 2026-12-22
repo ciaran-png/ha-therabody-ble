@@ -1,0 +1,158 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Choose your SmartGoggles",
+        "description": "Pick the mask you want to add.",
+        "data": {
+          "address": "Mask"
+        },
+        "data_description": {
+          "address": "Wake your SmartGoggles if you do not see it in the list."
+        }
+      },
+      "bluetooth_confirm": {
+        "title": "Add {name}?",
+        "description": "Home Assistant can control heat, vibration, modes and read battery and heart rate over local Bluetooth. Nothing is needed from the Therabody app."
+      },
+      "add_card": {
+        "title": "Add a card to a dashboard",
+        "description": "Home Assistant can put the {name} card at the end of a dashboard for you. Nothing else on the dashboard is changed.",
+        "data": {
+          "dashboard": "Dashboard"
+        },
+        "data_description": {
+          "dashboard": "If a card for {name} is already on that dashboard, nothing is added."
+        }
+      }
+    },
+    "progress": {
+      "listening": "Listening for your SmartGoggles. Press its power button briefly to wake Bluetooth, and keep it near a Bluetooth adapter or proxy."
+    },
+    "create_entry": {
+      "ready": "{name} is ready. To add its card later, open a dashboard, choose Edit, then Add card, and pick SmartGoggles.",
+      "ready_card": "{name} is ready. Its card is on the {dashboard} dashboard.",
+      "ready_card_failed": "{name} is ready. Could not add the card automatically. Open a dashboard, choose Edit, then Add card, and pick SmartGoggles."
+    },
+    "abort": {
+      "already_configured": "{name} is already set up. Find it under Settings, Devices and services.",
+      "already_in_progress": "Setup for this mask is already open in another window.",
+      "no_bluetooth": "Home Assistant has no Bluetooth adapter or proxy yet. Add one, then try again. [Set up Bluetooth]({url})",
+      "no_connectable_bluetooth": "Your Bluetooth proxies can listen, but none allow active connections. Turn on active connections on an ESPHome Bluetooth proxy or add a local Bluetooth adapter, then try again.",
+      "no_devices_found": "No SmartGoggles found nearby. Press its power button briefly to wake Bluetooth, move it closer to a Bluetooth adapter or proxy, then try again.",
+      "not_supported": "This Bluetooth device is not a supported SmartGoggles model."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "charging": {
+        "name": "Charging"
+      },
+      "in_bluetooth_range": {
+        "name": "In Bluetooth range"
+      },
+      "treatment_running": {
+        "name": "Treatment running"
+      }
+    },
+    "button": {
+      "refresh_status": {
+        "name": "Refresh status"
+      },
+      "start_session": {
+        "name": "Start session"
+      },
+      "stop_session": {
+        "name": "Stop session"
+      }
+    },
+    "number": {
+      "duration": {
+        "name": "Session duration"
+      }
+    },
+    "select": {
+      "heat_level": {
+        "name": "Heat",
+        "state": {
+          "high": "High",
+          "low": "Low",
+          "medium": "Medium",
+          "off": "Off"
+        }
+      },
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "focus": "Focus",
+          "sleep": "Sleep",
+          "smart_relax": "SmartRelax"
+        }
+      },
+      "vibration": {
+        "name": "Vibration",
+        "state": {
+          "high": "High",
+          "low": "Low",
+          "off": "Off",
+          "pulse": "Pulse",
+          "wave": "Wave"
+        }
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      },
+      "button_press_count": {
+        "name": "Button press count"
+      },
+      "chamber_state": {
+        "name": "Compression chamber",
+        "state": {
+          "hold": "Hold",
+          "inflated": "Inflating",
+          "released": "Released"
+        }
+      },
+      "elapsed_time": {
+        "name": "Elapsed time"
+      },
+      "error": {
+        "name": "Device status",
+        "state": {
+          "battery_and_heart_rate": "Battery and heart rate fault",
+          "battery_and_heater_temperature": "Battery and heater temperature fault",
+          "battery_heater_and_heart_rate": "Hardware fault",
+          "battery_temperature": "Battery temperature fault",
+          "heart_rate_sensor": "Heart rate sensor fault",
+          "heater_and_heart_rate": "Heater and heart rate fault",
+          "heater_temperature": "Heater temperature fault",
+          "none": "OK",
+          "unknown_error": "Unknown fault"
+        }
+      },
+      "heart_rate": {
+        "name": "Heart rate"
+      },
+      "heat_temperature": {
+        "name": "Heater target"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "nearest_scanner": {
+        "name": "Nearest receiver"
+      },
+      "signal_strength": {
+        "name": "Signal strength"
+      }
+    },
+    "switch": {
+      "heart_rate_sensor": {
+        "name": "Heart rate sensor"
+      }
+    }
+  }
+}
