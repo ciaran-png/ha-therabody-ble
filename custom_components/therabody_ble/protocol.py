@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime as dt
 import re
-from typing import Any
 
 from .const import (
     DEFAULT_DURATION_MINUTES,
