@@ -1,7 +1,7 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0, 2026-12-22
 
-- Initial release supporting Therabody SmartGoggles (1st Gen and 2nd Gen) over local Bluetooth Low Energy and ESPHome Bluetooth proxies.
-- Local session control (mode, heat level, vibration pattern, duration, start and stop), live battery, charging, compression chamber, physical button counter, and optical heart-rate sensors.
-- Bundled `custom:therabody-goggles-card` Lovelace card with optional append-only dashboard setup.
+- First release. Local Bluetooth control of Therabody SmartGoggles (2nd Gen, tested on hardware; 1st Gen expected to work, untested) through local adapters and ESPHome Bluetooth proxies.
+- Session control (mode, heat, vibration, duration, start and stop, with the stop checked against the mask), plus battery, charging, compression chamber, button counter and optical heart rate sensors.
+- Bundled `custom:therabody-goggles-card` dashboard card, with an optional append-only step that adds it to a dashboard during setup.
