@@ -18,12 +18,12 @@
       },
       "add_card": {
         "title": "Add a card to a dashboard",
-        "description": "Home Assistant can put the {name} card at the end of a dashboard for you. Nothing else on the dashboard is changed.",
+        "description": "Put the {name} card on a dashboard now. The card is added at the end of the first view on that dashboard that can hold cards, and nothing else on the dashboard is changed. If that dashboard already has a card for {name}, nothing is added. You can move or remove the card later.",
         "data": {
           "dashboard": "Dashboard"
         },
         "data_description": {
-          "dashboard": "If a card for {name} is already on that dashboard, nothing is added."
+          "dashboard": "If that dashboard already has a card for {name}, nothing is added. Choose Not now to skip this."
         }
       }
     },
@@ -36,7 +36,7 @@
       "ready_card_failed": "{name} is ready. Could not add the card automatically. Open a dashboard, choose Edit, then Add card, and pick SmartGoggles."
     },
     "abort": {
-      "already_configured": "{name} is already set up. Find it under Settings, Devices and services.",
+      "already_configured": "This mask is already set up. Find it under Settings, Devices and services.",
       "already_in_progress": "Setup for this mask is already open in another window.",
       "no_bluetooth": "Home Assistant has no Bluetooth adapter or proxy yet. Add one, then try again. [Set up Bluetooth]({url})",
       "no_connectable_bluetooth": "Your Bluetooth proxies can listen, but none allow active connections. Turn on active connections on an ESPHome Bluetooth proxy or add a local Bluetooth adapter, then try again.",
@@ -152,6 +152,13 @@
     "switch": {
       "heart_rate_sensor": {
         "name": "Heart rate sensor"
+      }
+    }
+  },
+  "selector": {
+    "add_card": {
+      "options": {
+        "not_now": "Not now"
       }
     }
   }

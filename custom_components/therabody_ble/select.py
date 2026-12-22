@@ -27,7 +27,6 @@ SELECTS: tuple[SmartGogglesSelectDescription, ...] = (
     SmartGogglesSelectDescription(
         key="mode",
         translation_key="mode",
-        icon="mdi:eye-circle-outline",
         options=list(SESSION_MODES),
         current_fn=lambda s: s.selected_mode,
         select_fn=lambda c, val: c.async_set_mode(val),
@@ -35,7 +34,6 @@ SELECTS: tuple[SmartGogglesSelectDescription, ...] = (
     SmartGogglesSelectDescription(
         key="heat_level",
         translation_key="heat_level",
-        icon="mdi:fire",
         options=list(HEAT_LEVELS),
         current_fn=lambda s: s.selected_heat,
         select_fn=lambda c, val: c.async_set_heat(val),
@@ -43,7 +41,6 @@ SELECTS: tuple[SmartGogglesSelectDescription, ...] = (
     SmartGogglesSelectDescription(
         key="vibration",
         translation_key="vibration",
-        icon="mdi:vibrate",
         options=list(VIBRATION_MODES),
         current_fn=lambda s: s.selected_vibration,
         select_fn=lambda c, val: c.async_set_vibration(val),
@@ -74,7 +71,7 @@ class SmartGogglesSelect(SmartGogglesEntity, SelectEntity):
 
     @property
     def current_option(self) -> str:
-        return self.entity_description.current_option_fn(self.coordinator.state) if hasattr(self.entity_description, "current_option_fn") else self.entity_description.current_fn(self.coordinator.state)
+        return self.entity_description.current_fn(self.coordinator.state)
 
     async def async_select_option(self, option: str) -> None:
         await self.entity_description.select_fn(self.coordinator, option)

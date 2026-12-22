@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 from pathlib import Path
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
 
 from .card_setup import async_remove_resource, async_use_resource
 from .const import DOMAIN
@@ -23,10 +23,9 @@ _URL = f"{DOMAIN}_card_url"
 CARD_TYPE = "custom:therabody-goggles-card"
 
 
-def _card_version(folder: Path) -> str:
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    digest = hashlib.sha256((folder / "frontend" / CARD_FILE).read_bytes()).hexdigest()
-    return f"{manifest.get('version', '0')}-{digest[:8]}"
+def _file_hash(path: Path) -> str:
+    """Return the first 8 hex characters of the card file's sha256."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
 
 
 async def async_register_card(hass: HomeAssistant) -> None:
@@ -37,16 +36,21 @@ async def async_register_card(hass: HomeAssistant) -> None:
         if how == "extra":
             return
         if how is None:
-            folder = Path(__file__).parent
-            path = folder / "frontend" / CARD_FILE
+            path = Path(__file__).parent / "frontend" / CARD_FILE
+            try:
+                file_hash = await hass.async_add_executor_job(_file_hash, path)
+            except OSError:
+                _LOGGER.warning("The SmartGoggles card file is missing, so the card is not offered")
+                hass.data[_REGISTERED] = "extra"
+                return
             try:
                 await hass.http.async_register_static_paths(
                     [StaticPathConfig(CARD_URL, str(path), True)]
                 )
             except RuntimeError:
                 _LOGGER.debug("Card path %s is already registered", CARD_URL)
-            version = await hass.async_add_executor_job(_card_version, folder)
-            hass.data[_URL] = f"{CARD_URL}?v={version}"
+            integration = await async_get_integration(hass, DOMAIN)
+            hass.data[_URL] = f"{CARD_URL}?v={integration.version or '0'}-{file_hash}"
         url: str = hass.data[_URL]
         try:
             as_resource = await async_use_resource(hass, url)
@@ -65,9 +69,14 @@ async def async_register_card(hass: HomeAssistant) -> None:
 
 
 async def async_unregister_card(hass: HomeAssistant, removed_entry_id: str) -> None:
-    """Remove the card resource when the last SmartGoggles entry is removed."""
+    """Remove the card resource when the last SmartGoggles entry is removed.
+
+    Ignored discoveries are not masks, so they do not keep the resource.
+    """
     others = [
-        e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != removed_entry_id
+        e
+        for e in hass.config_entries.async_entries(DOMAIN, include_ignore=False)
+        if e.entry_id != removed_entry_id
     ]
     if not others and hass.data.get(_REGISTERED) != "extra":
         await async_remove_resource(hass, CARD_URL)

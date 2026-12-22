@@ -8,9 +8,15 @@ Hardware behavior (verified on SmartGoggles 2nd Gen, WLT6200, FW 1.0.1 + HackRF)
 
 While the goggles are powered on, the coordinator connects automatically within ~1s
 of the first advertisement, unlocks with 'Goggles', reads battery/charging/version,
-and keeps the GATT notification stream open for up to 90s of idle time (or for the
+and keeps the GATT notification stream open for up to 45s of idle time (or for the
 entire treatment/charging session) so card taps apply in <100 ms and physical mask
 button presses update Home Assistant immediately.
+
+Home Assistant does not repeat advertisement callbacks while the advert stays the
+same, so presence is read from the age of the last advertisement on every tick, not
+from callback arrival. A link that drops on its own keeps the last known treatment
+state and reconnects to read it again; only a deliberate disconnect or a status
+report clears it.
 """
 from __future__ import annotations
 
@@ -53,6 +59,7 @@ from .const import (
     HANDSHAKE_WAIT_SECONDS,
     IDLE_DISCONNECT_SECONDS,
     PRESENCE_TIMEOUT_SECONDS,
+    STATUS_POLL_INTERVAL_SECONDS,
     STORAGE_VERSION,
 )
 from .models import SmartGogglesState
@@ -81,6 +88,12 @@ _LOGGER = logging.getLogger(__name__)
 _TRAILING_MAC_RE = re.compile(r"\s*\((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\)\s*$")
 _LOCAL_HCI_RE = re.compile(r"^(?:hci\d+|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})$", re.I)
 _RETRY_BACKOFF_SECONDS = 12.0
+_TICK_SECONDS = 15
+
+
+def storage_key(address: str) -> str:
+    """Return the per-mask storage key for saved selections and versions."""
+    return f"{DOMAIN}.{normalize_mac(address).lower().replace(':', '_')}"
 
 
 def scanner_friendly_name(hass: HomeAssistant, source: str | None) -> str | None:
@@ -93,7 +106,8 @@ def scanner_friendly_name(hass: HomeAssistant, source: str | None) -> str | None
         cleaned = _TRAILING_MAC_RE.sub("", str(name)).strip()
         if cleaned:
             return "Home Assistant" if _LOCAL_HCI_RE.match(cleaned) else cleaned
-    return "Home Assistant" if _LOCAL_HCI_RE.match(source) else source
+    # Never show a raw adapter or proxy address as the receiver name.
+    return "Home Assistant" if source.lower().startswith("hci") else "Bluetooth proxy"
 
 
 def _entry_ids(device: dr.DeviceEntry) -> list[str]:
@@ -162,7 +176,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             local_name=entry.data.get(CONF_LOCAL_NAME),
         )
         self.data = self.state
-        self._store: Store[dict] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{address.lower().replace(':', '_')}")
+        self._store: Store[dict] = Store(hass, STORAGE_VERSION, storage_key(address))
         self._lock = asyncio.Lock()
         self._client: BleakClient | None = None
         self._unlocked_event = asyncio.Event()
@@ -174,23 +188,25 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._last_attempt_mono: float = 0.0
         self._last_activity_mono: float = 0.0
         self._bg_poll_task: asyncio.Task[None] | None = None
+        self._planned_disconnect = False
+        self._stopping = False
 
     async def async_start(self) -> None:
         """Restore persisted state and subscribe to Bluetooth advertisements."""
         if stored := await self._store.async_load():
             self.state.restore_from_dict(stored)
 
-        for connectable in (False, True):
-            self._unsubs.append(
-                bluetooth.async_register_callback(
-                    self.hass,
-                    self._async_handle_advert,
-                    BluetoothCallbackMatcher(address=self.address, connectable=connectable),
-                    BluetoothScanningMode.ACTIVE,
-                )
-            )
+        # One matcher with connectable=False also receives connectable adverts.
         self._unsubs.append(
-            async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=15))
+            bluetooth.async_register_callback(
+                self.hass,
+                self._async_handle_advert,
+                BluetoothCallbackMatcher(address=self.address, connectable=False),
+                BluetoothScanningMode.ACTIVE,
+            )
+        )
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=_TICK_SECONDS))
         )
         self._stop_unsub = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
@@ -203,16 +219,24 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             if info.connectable and fresh:
                 self._schedule_background_poll()
 
+    async def _async_update_data(self) -> SmartGogglesState:
+        """Return the live state; a manual entity update never marks entities unavailable."""
+        return self.state
+
     async def async_stop(self) -> None:
         """Unsubscribe callbacks, persist state, and disconnect GATT cleanly."""
+        self._stopping = True
         if self._stop_unsub is not None:
             self._stop_unsub()
             self._stop_unsub = None
         while self._unsubs:
             self._unsubs.pop()()
-        if self._bg_poll_task and not self._bg_poll_task.done():
-            self._bg_poll_task.cancel()
-        await self._async_disconnect()
+        if (task := self._bg_poll_task) and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        async with self._lock:
+            await self._async_disconnect()
         await self._store.async_save(self.state.to_store_dict())
 
     async def _async_on_hass_stop(self, _event: Event) -> None:
@@ -232,10 +256,19 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if self._client and self._client.is_connected:
             return
 
+        self._maybe_poll(woke_up=not was_in_range)
+
+    def _maybe_poll(self, *, woke_up: bool) -> None:
+        """Connect in the background on a real wake, a missing battery or a slow re-sync.
+
+        The periodic re-sync is slow on purpose so the mask stays free for the
+        Therabody app between syncs.
+        """
+        if self._stopping:
+            return
         now_mono = time.monotonic()
         needs_initial_battery = self.state.battery_level is None
-        woke_up = not was_in_range
-        stale_sync = (now_mono - self._last_sync_mono) >= 60.0
+        stale_sync = (now_mono - self._last_sync_mono) >= STATUS_POLL_INTERVAL_SECONDS
         if (woke_up or needs_initial_battery or stale_sync) and (
             now_mono - self._last_attempt_mono
         ) >= _RETRY_BACKOFF_SECONDS:
@@ -246,7 +279,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self, info: BluetoothServiceInfoBleak, *, mark_in_range: bool = True
     ) -> None:
         if mark_in_range:
-            self._last_mono_seen = time.monotonic()
+            self._last_mono_seen = bluetooth.MONOTONIC_TIME()
             self.state.in_range = True
             self.state.last_seen = dt_util.utcnow().replace(second=0, microsecond=0)
         if info.name and info.name.lower().startswith("smartgoggles"):
@@ -262,37 +295,66 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if room := scanner_room_name(self.hass, info.source):
             self.state.nearest_room = room
 
+    def _last_heard(self) -> float | None:
+        """Monotonic time the mask was last heard, from adverts or the open link.
+
+        Home Assistant updates the stored advertisement time even when it skips the
+        callback for an unchanged advert, so this stays true while the mask is on.
+        """
+        info = bluetooth.async_last_service_info(
+            self.hass, self.address, connectable=False
+        ) or bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
+        times = [t for t in (info.time if info else None, self._last_mono_seen) if t is not None]
+        return max(times) if times else None
+
     async def _async_tick(self, _now: dt.datetime) -> None:
-        now_mono = time.monotonic()
         if self._client and self._client.is_connected:
-            self._last_mono_seen = now_mono
-            if (
-                not self.state.is_running
-                and not self.state.is_charging
-                and (now_mono - self._last_activity_mono) > IDLE_DISCONNECT_SECONDS
-            ):
-                async with self._lock:
-                    await self._async_disconnect()
+            self._last_mono_seen = bluetooth.MONOTONIC_TIME()
+            if self._lock.locked():
+                # A start, stop or refresh holds the link; never interleave with it.
                 return
-            with contextlib.suppress(BleakError, TimeoutError, OSError):
-                await self._client.write_gatt_char(
-                    UUID_CHAR_WRITE, build_poll_status_frame(), response=False
-                )
+            async with self._lock:
+                client = self._client
+                if client is None or not client.is_connected:
+                    return
+                if (
+                    not self.state.is_running
+                    and not self.state.is_charging
+                    and (time.monotonic() - self._last_activity_mono) > IDLE_DISCONNECT_SECONDS
+                ):
+                    await self._async_disconnect()
+                    return
+                with contextlib.suppress(BleakError, TimeoutError, OSError):
+                    await client.write_gatt_char(
+                        UUID_CHAR_WRITE, build_poll_status_frame(), response=False
+                    )
             return
 
-        if (
-            self._last_mono_seen is not None
-            and (now_mono - self._last_mono_seen) > PRESENCE_TIMEOUT_SECONDS
-            and self.state.in_range
-        ):
+        last = self._last_heard()
+        alive = last is not None and (bluetooth.MONOTONIC_TIME() - last) <= PRESENCE_TIMEOUT_SECONDS
+        if alive:
+            woke_up = not self.state.in_range
+            if woke_up:
+                self.state.in_range = True
+                self.async_set_updated_data(self.state)
+            if bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True):
+                self._maybe_poll(woke_up=woke_up)
+            return
+
+        if self.state.in_range:
+            # Not heard for a while: powered off or carried away. Nothing can be read,
+            # so the treatment fields are cleared with the presence.
             self.state.in_range = False
-            self.state.is_running = False
-            self.state.is_charging = False
-            self.state.heat_temperature = None
-            self.state.chamber_state = "released"
-            self.state.active_chamber = 0
-            self.state.heart_rate_bpm = None
+            self._clear_live_fields()
             self.async_set_updated_data(self.state)
+
+    def _clear_live_fields(self) -> None:
+        self.state.is_running = False
+        self.state.is_charging = False
+        self.state.heat_temperature = None
+        self.state.chamber_state = "released"
+        self.state.active_chamber = 0
+        self.state.heart_rate_bpm = None
 
     def _schedule_background_poll(self) -> None:
         if self._bg_poll_task and not self._bg_poll_task.done():
@@ -328,7 +390,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             return
 
         now_mono = time.monotonic()
-        self._last_mono_seen = now_mono
+        self._last_mono_seen = bluetooth.MONOTONIC_TIME()
         self.state.in_range = True
         self.state.last_seen = dt_util.utcnow().replace(second=0, microsecond=0)
 
@@ -383,14 +445,19 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._status_event.set()
             self.async_set_updated_data(self.state)
 
-    def _on_disconnected(self, _client: BleakClient) -> None:
+    def _on_disconnected(self, client: BleakClient) -> None:
+        if client is not self._client:
+            # A client from a failed handshake or an earlier link; not ours anymore.
+            return
         self._client = None
-        self.state.is_running = False
-        self.state.is_charging = False
-        self.state.heat_temperature = None
-        self.state.chamber_state = "released"
-        self.state.active_chamber = 0
+        # Heart rate is only live over the link. Everything else keeps its last known
+        # value: a stop clears it after the mask confirms, and a mask that is no longer
+        # heard clears it in the tick.
         self.state.heart_rate_bpm = None
+        if not self._planned_disconnect and not self._stopping:
+            # The link dropped on its own while the mask may still be running on its own
+            # timer. Reconnect to read the real state.
+            self._schedule_background_poll()
         self.async_set_updated_data(self.state)
 
     async def _async_ensure_connected(self) -> BleakClient:
@@ -419,6 +486,14 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     self.hass, self.address, connectable=True
                 ),
             )
+        except (BleakError, TimeoutError, OSError) as err:
+            # Presence stays with the adverts: a busy mask is still in range.
+            _LOGGER.debug("SmartGoggles connect failed: %s", err)
+            raise HomeAssistantError(
+                "SmartGoggles is powered off or busy. Hold the power button on the goggles for 2 seconds to wake Bluetooth, make sure the Therabody app is closed, and try again."
+            ) from err
+
+        try:
             await asyncio.wait_for(
                 client.start_notify(UUID_CHAR_NOTIFY, self._on_notify),
                 timeout=CONNECT_TIMEOUT_SECONDS,
@@ -432,22 +507,36 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     if hw_txt := hw_bytes.decode("utf-8", errors="ignore").strip():
                         self.state.hardware_version = hw_txt
             await asyncio.sleep(0.08)
-        except (BleakError, TimeoutError, OSError) as err:
-            self.state.in_range = False
-            self.async_set_updated_data(self.state)
-            raise HomeAssistantError(
-                "SmartGoggles is powered off or busy. Hold the power button on the goggles for 2 seconds to wake Bluetooth, make sure the Therabody app is closed, and try again."
-            ) from err
+        except BaseException as err:
+            # Never leave a connected client that nobody owns: the mask would stay
+            # connected and stop advertising until the link times out.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(client.disconnect(), timeout=DISCONNECT_TIMEOUT_SECONDS)
+            if isinstance(err, (BleakError, TimeoutError, OSError)):
+                _LOGGER.debug("SmartGoggles handshake failed: %s", err)
+                raise HomeAssistantError(
+                    "SmartGoggles is powered off or busy. Hold the power button on the goggles for 2 seconds to wake Bluetooth, make sure the Therabody app is closed, and try again."
+                ) from err
+            raise
 
         self._client = client
         self._last_activity_mono = time.monotonic()
         return client
 
     async def _async_disconnect(self) -> None:
-        client, self._client = self._client, None
-        if client and client.is_connected:
-            with contextlib.suppress(BleakError, TimeoutError, OSError):
-                await asyncio.wait_for(client.disconnect(), timeout=DISCONNECT_TIMEOUT_SECONDS)
+        client = self._client
+        if client is None:
+            return
+        self._planned_disconnect = True
+        try:
+            if client.is_connected:
+                with contextlib.suppress(BleakError, TimeoutError, OSError):
+                    await asyncio.wait_for(client.disconnect(), timeout=DISCONNECT_TIMEOUT_SECONDS)
+        finally:
+            self._planned_disconnect = False
+            if self._client is client:
+                # The disconnect callback did not run (no link, or it timed out).
+                self._client = None
 
     async def async_refresh_telemetry(self, *, keep_open: bool = False) -> None:
         """Connect, read battery/status and version, and stay open briefly when awake."""
@@ -500,22 +589,36 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 await self._async_disconnect()
                 raise HomeAssistantError("Could not start SmartGoggles session.") from err
 
+    async def _async_read_status(self, client: BleakClient) -> bool:
+        """Ask for one status report; return True if one arrived in time."""
+        self._status_event.clear()
+        await client.write_gatt_char(UUID_CHAR_WRITE, build_poll_status_frame(), response=False)
+        try:
+            await asyncio.wait_for(self._status_event.wait(), timeout=HANDSHAKE_WAIT_SECONDS)
+        except TimeoutError:
+            return False
+        return True
+
     async def async_stop_session(self) -> None:
-        """Stop the active treatment and release the BLE connection."""
+        """Stop the running treatment, confirm it with the mask, and release the link."""
         async with self._lock:
             client = await self._async_ensure_connected()
             try:
+                # A status report first syncs the mode that is really running (it may
+                # have been started on the mask). If none arrives, stop the selected one.
+                await self._async_read_status(client)
                 stop_cmd = build_preset_switch_frame(self.state.selected_mode, False)
                 await client.write_gatt_char(UUID_CHAR_WRITE, stop_cmd, response=False)
                 await asyncio.sleep(0.12)
                 await client.write_gatt_char(
                     UUID_CHAR_WRITE, build_ppg_control_frame(False), response=False
                 )
-                self.state.is_running = False
-                self.state.heat_temperature = None
-                self.state.chamber_state = "released"
-                self.state.active_chamber = 0
-                self.state.heart_rate_bpm = None
+                await asyncio.sleep(0.15)
+                if await self._async_read_status(client) and self.state.is_running:
+                    raise HomeAssistantError(
+                        "SmartGoggles still reports a running session. Press Stop again, or press the power button on the goggles."
+                    )
+                self._clear_live_fields()
                 self.async_set_updated_data(self.state)
             except (BleakError, TimeoutError, OSError) as err:
                 raise HomeAssistantError("Could not stop SmartGoggles session.") from err
@@ -554,9 +657,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self.state.hr_sensor_enabled = enabled
         self.async_set_updated_data(self.state)
         await self._store.async_save(self.state.to_store_dict())
-        if self.state.is_running and self._client and self._client.is_connected:
-            async with self._lock:
-                with contextlib.suppress(BleakError, TimeoutError, OSError):
-                    await self._client.write_gatt_char(
-                        UUID_CHAR_WRITE, build_ppg_control_frame(enabled), response=False
-                    )
+        if not self.state.is_running:
+            return
+        async with self._lock:
+            client = self._client
+            if client is None or not client.is_connected:
+                return
+            with contextlib.suppress(BleakError, TimeoutError, OSError):
+                await client.write_gatt_char(
+                    UUID_CHAR_WRITE, build_ppg_control_frame(enabled), response=False
+                )

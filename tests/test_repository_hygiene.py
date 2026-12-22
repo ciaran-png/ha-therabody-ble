@@ -28,6 +28,8 @@ class FakeGogglesGattClient:
         self.is_connected = True
         self.writes: list[tuple[str, bytes, bool]] = []
         self._notify_cb: Any = None
+        self.preset_pos = 3
+        self.ignore_stop = False
 
     async def start_notify(self, _uuid: str, callback: Any) -> None:
         self._notify_cb = callback
@@ -42,10 +44,15 @@ class FakeGogglesGattClient:
         cmd = data[2]
         if cmd == 0x01:
             self._emit(0x01, b"\x01")
+        elif cmd == 0x02:
+            if data[6] == 0x01:
+                self.preset_pos = data[5]
+            elif not self.ignore_stop:
+                self.preset_pos = 0
         elif cmd == 0x03:
             self._emit(
                 0x03,
-                bytes([88, 0, 0, 0x0F, 1, 37, 0, 45, 1, 3, 3, 255, 255, 255, 255, 2]),
+                bytes([88, 0, 0, 0x0F, 1, 37, 0, 45, 1, 3, self.preset_pos, 255, 255, 255, 255, 2]),
             )
         elif cmd == 0x20:
             self._emit(0x20, bytes([0, 2, 0, 0, 0x13, 0x05]))

@@ -36,7 +36,6 @@ BINARY_SENSORS: tuple[SmartGogglesBinarySensorDescription, ...] = (
         key="treatment_running",
         translation_key="treatment_running",
         device_class=BinarySensorDeviceClass.RUNNING,
-        icon="mdi:meditation",
         value_fn=lambda s: s.is_running,
     ),
     SmartGogglesBinarySensorDescription(

@@ -10,13 +10,21 @@ from homeassistant.core import HomeAssistant
 
 from . import SmartGogglesConfigEntry
 
-TO_REDACT = {CONF_ADDRESS, "address", "unique_id"}
+# Hardware ids, the receiver and room names (they describe the home), and heart rate.
+TO_REDACT = {
+    CONF_ADDRESS,
+    "address",
+    "unique_id",
+    "nearest_scanner",
+    "nearest_room",
+    "heart_rate_bpm",
+}
 
 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: SmartGogglesConfigEntry
 ) -> dict[str, Any]:
-    """Return diagnostics with all hardware identifiers redacted."""
+    """Return diagnostics with hardware ids, place names and heart rate redacted."""
     state_dict = asdict(entry.runtime_data.state)
     if state_dict.get("last_seen") is not None:
         state_dict["last_seen"] = state_dict["last_seen"].isoformat()

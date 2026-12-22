@@ -329,8 +329,14 @@ def decode_notification(raw: bytes | bytearray) -> DecodedNotification | None:
     if len(data) < 5:
         return None
 
-    # Verify checksum when standard 0xBB header is present
-    if data[0] == RX_MAGIC and checksum8(data[2:]) != data[1]:
+    # Only whole 0xBB frames are decoded. A fragment of a longer frame, or a frame
+    # shorter than its own length byte, is dropped rather than misread.
+    if data[0] != RX_MAGIC:
+        return None
+    end = 4 + data[3]
+    if end > len(data):
+        return None
+    if checksum8(data[2:end]) != data[1]:
         raise SmartGogglesProtocolError("Notification checksum mismatch")
 
     cmd = data[2]

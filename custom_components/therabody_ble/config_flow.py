@@ -243,14 +243,18 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
 
         options = [
             SelectOptionDict(value=key, label=title) for key, title in choices
-        ] + [SelectOptionDict(value=NOT_NOW, label="Skip for now")]
+        ] + [SelectOptionDict(value=NOT_NOW, label="Not now")]
 
         return self.async_show_form(
             step_id="add_card",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_DASHBOARD, default=pick_default(choices)): SelectSelector(
-                        SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
+                        SelectSelectorConfig(
+                            options=options,
+                            mode=SelectSelectorMode.DROPDOWN,
+                            translation_key="add_card",
+                        )
                     )
                 }
             ),

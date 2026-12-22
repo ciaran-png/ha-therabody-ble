@@ -25,19 +25,16 @@ BUTTONS: tuple[SmartGogglesButtonDescription, ...] = (
     SmartGogglesButtonDescription(
         key="start_session",
         translation_key="start_session",
-        icon="mdi:play-circle-outline",
         press_fn=lambda c: c.async_start_session(),
     ),
     SmartGogglesButtonDescription(
         key="stop_session",
         translation_key="stop_session",
-        icon="mdi:stop-circle-outline",
         press_fn=lambda c: c.async_stop_session(),
     ),
     SmartGogglesButtonDescription(
         key="refresh_status",
         translation_key="refresh_status",
-        icon="mdi:refresh",
         entity_category=EntityCategory.DIAGNOSTIC,
         press_fn=lambda c: c.async_refresh_telemetry(),
     ),

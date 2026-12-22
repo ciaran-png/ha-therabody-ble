@@ -193,3 +193,14 @@ def test_advertisement_matching_and_models() -> None:
     assert model_label_from_name("SmartGoggles(2nd Gen)") == "SmartGoggles (2nd Gen)"
     assert model_label_from_name("SmartGoggles") == "SmartGoggles"
     assert normalize_mac("aa-bb-cc-01-02-03") == "AA:BB:CC:01:02:03"
+
+
+def test_decode_ignores_fragments_and_short_frames() -> None:
+    # A continuation fragment with 0x03 at byte 2 must not be read as a status report.
+    fragment = bytes([0x00, 0x00, 0x03, 0x10]) + bytes(16)
+    assert decode_notification(fragment) is None
+    # A frame whose length byte claims more payload than arrived is dropped.
+    whole = _rx(0x03, bytes(16))
+    assert decode_notification(whole[:-3]) is None
+    # Trailing bytes after a whole frame do not break the checksum.
+    assert isinstance(decode_notification(whole + b"\x00\x00"), StatusReport)
