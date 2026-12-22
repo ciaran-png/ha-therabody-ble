@@ -206,8 +206,10 @@ ha-card.asleep .icon {
 .pill[aria-pressed="true"] {
   background: color-mix(in srgb, var(--sg-accent) 16%, transparent);
   border-color: var(--sg-accent);
-  color: var(--sg-accent);
+  color: var(--primary-text-color);
 }
+.pill[aria-pressed="true"] ha-icon { color: var(--sg-accent); }
+.pill[disabled] { opacity: 0.5; cursor: default; }
 .actions { display: flex; gap: var(--ha-space-2, 8px); }
 .cta {
   flex: 1;
@@ -223,11 +225,12 @@ ha-card.asleep .icon {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: var(--sg-accent);
+  color: var(--primary-text-color);
   background: color-mix(in srgb, var(--sg-accent) 16%, transparent);
 }
+.cta ha-icon { color: var(--sg-accent); }
 .cta.primary {
-  color: var(--sg-accent);
+  color: var(--primary-text-color);
   background: color-mix(in srgb, var(--sg-accent) 22%, transparent);
   border: 1px solid color-mix(in srgb, var(--sg-accent) 70%, transparent);
 }
@@ -247,6 +250,13 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
   background: color-mix(in srgb, var(--primary-text-color) 5%, transparent);
 }
 .note ha-icon { --mdc-icon-size: 16px; flex: none; margin-top: 1px; }
+.missing {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px; border-radius: 8px;
+  font-size: var(--ha-font-size-m, 14px); line-height: 1.45;
+  background: color-mix(in srgb, var(--warning-color, #f59e0b) 14%, transparent);
+}
+.missing ha-icon { color: var(--warning-color, #f59e0b); flex: none; }
 @media (prefers-reduced-motion: no-preference) {
   ha-card.running .icon ha-icon { animation: sg-breathe 2.2s ease-in-out infinite; }
 }
@@ -309,27 +319,68 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       this._busy = false;
       this._note = "";
       this._noteTimer = null;
+      this._parts = {};
+      this._entsRef = null;
+      this._partsDev = null;
+      this._html = "";
+      this.shadowRoot.innerHTML = `<style>${STYLE}</style><div id="root"></div>`;
+      this._root = this.shadowRoot.getElementById("root");
+      // One listener for the life of the card, so a re-render between press and
+      // release never loses a tap.
+      this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    }
+
+    _onClick(ev) {
+      const el = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+      if (!el || el.disabled) return;
+      const p = this._parts;
+      if (el.dataset.more) {
+        this._moreInfo(p[el.dataset.more]);
+        return;
+      }
+      if (el.dataset.opt) {
+        const group = el.closest("[data-select]");
+        if (group) this._select(p[group.dataset.select], el.dataset.opt);
+        return;
+      }
+      const act = el.dataset.act;
+      if (act === "start") this._press("start", `${el.dataset.title || "Session"} started.`);
+      else if (act === "stop") this._press("stop", "Session stopped.");
+      else if (act === "refresh") this._press("refresh", "Synced.");
+    }
+
+    _refreshParts() {
+      const hass = this._hass;
+      if (!hass) return;
+      if (hass.entities !== this._entsRef || this._config.device !== this._partsDev) {
+        this._entsRef = hass.entities;
+        this._partsDev = this._config.device;
+        this._parts = findParts(hass, this._config.device);
+      }
     }
 
     setConfig(config) {
       if (!config || !config.device) throw new Error("Pick your SmartGoggles.");
       this._config = config;
+      this._partsDev = null;
+      this._refreshParts();
       this._render();
     }
 
     set hass(hass) {
       this._hass = hass;
+      this._refreshParts();
       this._render();
     }
 
     getCardSize() {
-      return this._config.layout === "compact" ? 2 : 4;
+      return this._config.layout === "compact" ? 4 : 8;
     }
 
     getGridOptions() {
       return this._config.layout === "compact"
-        ? { columns: 6, rows: 2, min_columns: 6, min_rows: 2 }
-        : { columns: 12, rows: 4, min_columns: 6, min_rows: 3 };
+        ? { columns: 6, rows: "auto", min_columns: 6 }
+        : { columns: 12, rows: "auto", min_columns: 6 };
     }
 
     _setNote(msg, ms = 12000) {
@@ -360,8 +411,14 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       }
     }
 
-    async _press(eid, okMsg) {
-      if (!eid || !this._hass || this._busy) return;
+    async _press(key, okMsg) {
+      const eid = this._parts[key];
+      if (!this._hass || this._busy) return;
+      const stObj = eid ? this._hass.states[eid] : null;
+      if (!stObj || stObj.state === "unavailable") {
+        this._setNote("SmartGoggles is not loaded in Home Assistant right now. Check it under Settings, Devices and services.");
+        return;
+      }
       this._busy = true;
       this._setNote("", 0);
       try {
@@ -380,8 +437,18 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
 
     _render() {
       if (!this.shadowRoot || !this._hass) return;
-      const p = findParts(this._hass, this._config.device);
+      const p = this._parts;
       const dev = (this._hass.devices || {})[this._config.device];
+      if (!p.start && !p.in_range) {
+        this._paint(`
+          <ha-card class="asleep">
+            <div class="missing" role="alert">
+              <ha-icon icon="mdi:alert-outline"></ha-icon>
+              <span>SmartGoggles device not found. Edit this card and pick your SmartGoggles again.</span>
+            </div>
+          </ha-card>`);
+        return;
+      }
       const title = this._config.name || (dev && (dev.name_by_user || dev.name)) || "SmartGoggles";
       const st = (k) => (p[k] ? this._hass.states[p[k]] : null);
 
@@ -393,14 +460,17 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       const hrRaw = st("heart_rate")?.state;
       const hasHr = !BAD.has(hrRaw);
       const elapsedRaw = st("elapsed")?.state;
-      const durMin = Math.round(Number(st("duration")?.state || 15));
+      const durRaw = Number(st("duration")?.state);
+      const durMin = Number.isFinite(durRaw) && durRaw > 0 ? Math.round(durRaw) : 15;
+      const usable = (k) => !!st(k) && st(k).state !== "unavailable";
+      const val = (k, fb) => (BAD.has(st(k)?.state) ? fb : st(k).state);
       const scanner = st("scanner");
       const room = scanner?.attributes?.room || "";
       const seenAgo = ago(st("last_seen")?.state);
 
-      const curMode = st("mode")?.state || "sleep";
-      const curHeat = st("heat")?.state || "low";
-      const curVib = st("vibration")?.state || "wave";
+      const curMode = val("mode", "sleep");
+      const curHeat = val("heat", "low");
+      const curVib = val("vibration", "wave");
       const compact = this._config.layout === "compact";
 
       const cardCls = running ? "running" : charging ? "charging" : inRange ? "awake" : "asleep";
@@ -417,7 +487,7 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       } else {
         const tail = seenAgo ? ` &middot; seen ${esc(seenAgo)}` : "";
         const loc = room ? ` in <span class="em">${esc(room)}</span>` : "";
-        statusHtml = `Powered off${loc}${tail}`;
+        statusHtml = `Out of range or off${loc}${tail}`;
       }
 
       const batLow = hasBat && Number(batRaw) <= 20 && !charging;
@@ -462,21 +532,21 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
         : `
         <div class="controls">
           <div class="row">
-            <span class="row-label">Mode</span>
-            <div class="seg" data-select="mode">
-              ${MODES.map(([k, lbl, ic]) => `<button class="pill" data-opt="${k}" aria-pressed="${curMode === k}"><ha-icon icon="${ic}"></ha-icon><span>${lbl}</span></button>`).join("")}
+            <span class="row-label" id="lbl-mode">Mode</span>
+            <div class="seg" data-select="mode" role="group" aria-labelledby="lbl-mode">
+              ${MODES.map(([k, lbl, ic]) => `<button class="pill" data-opt="${k}" data-fk="mode-${k}" aria-pressed="${curMode === k}" ${usable("mode") ? "" : "disabled"}><ha-icon icon="${ic}"></ha-icon><span>${lbl}</span></button>`).join("")}
             </div>
           </div>
           <div class="row">
-            <span class="row-label">Heat</span>
-            <div class="seg" data-select="heat">
-              ${HEATS.map(([k, lbl]) => `<button class="pill" data-opt="${k}" aria-pressed="${curHeat === k}">${lbl}</button>`).join("")}
+            <span class="row-label" id="lbl-heat">Heat</span>
+            <div class="seg" data-select="heat" role="group" aria-labelledby="lbl-heat">
+              ${HEATS.map(([k, lbl]) => `<button class="pill" data-opt="${k}" data-fk="heat-${k}" aria-pressed="${curHeat === k}" ${usable("heat") ? "" : "disabled"}>${lbl}</button>`).join("")}
             </div>
           </div>
           <div class="row">
-            <span class="row-label">Vibration</span>
-            <div class="seg" data-select="vibration">
-              ${VIBS.map(([k, lbl]) => `<button class="pill" data-opt="${k}" aria-pressed="${curVib === k}">${lbl}</button>`).join("")}
+            <span class="row-label" id="lbl-vibration">Vibration</span>
+            <div class="seg" data-select="vibration" role="group" aria-labelledby="lbl-vibration">
+              ${VIBS.map(([k, lbl]) => `<button class="pill" data-opt="${k}" data-fk="vib-${k}" aria-pressed="${curVib === k}" ${usable("vibration") ? "" : "disabled"}>${lbl}</button>`).join("")}
             </div>
           </div>
         </div>
@@ -487,8 +557,7 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
           ? "Press the power button on the goggles for 2 seconds (or plug into USB-C) and Home Assistant connects automatically."
           : this._note;
 
-      this.shadowRoot.innerHTML = `
-        <style>${STYLE}</style>
+      this._paint(`
         <ha-card class="${cardCls}">
           <div class="head">
             <div class="icon">
@@ -505,14 +574,14 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
           ${controlsHtml}
 
           <div class="actions">
-            <button class="cta ${inRange || running ? "primary" : ""}" data-act="start" ${this._busy ? "disabled" : ""}>
+            <button class="cta ${inRange || running ? "primary" : ""}" data-act="start" data-fk="start" data-title="${esc(modeTitle)}" aria-busy="${this._busy}" ${this._busy || !usable("start") ? "disabled" : ""}>
               <ha-icon icon="${running ? "mdi:check" : "mdi:play"}"></ha-icon>
               <span>${this._busy ? "Connecting..." : running ? `Apply (${durMin} min)` : `Start ${modeTitle} (${durMin} min)`}</span>
             </button>
             ${
               running
-                ? `<button class="cta stop" data-act="stop" ${this._busy ? "disabled" : ""}><ha-icon icon="mdi:stop"></ha-icon><span>Stop</span></button>`
-                : `<button class="cta" data-act="refresh" style="flex:0 0 auto" aria-label="Sync status" ${this._busy ? "disabled" : ""}><ha-icon icon="mdi:sync"></ha-icon></button>`
+                ? `<button class="cta stop" data-act="stop" data-fk="stop" ${this._busy || !usable("stop") ? "disabled" : ""}><ha-icon icon="mdi:stop"></ha-icon><span>Stop</span></button>`
+                : `<button class="cta" data-act="refresh" data-fk="refresh" style="flex:0 0 auto" aria-label="Sync status" ${this._busy || !usable("refresh") ? "disabled" : ""}><ha-icon icon="mdi:sync"></ha-icon></button>`
             }
           </div>
 
@@ -522,26 +591,16 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
               : ""
           }
         </ha-card>
-      `;
+      `);
+    }
 
-      for (const el of this.shadowRoot.querySelectorAll("[data-more]")) {
-        el.addEventListener("click", () => this._moreInfo(p[el.dataset.more]));
-      }
-      for (const group of this.shadowRoot.querySelectorAll("[data-select]")) {
-        const key = group.dataset.select;
-        for (const pill of group.querySelectorAll("[data-opt]")) {
-          pill.addEventListener("click", () => this._select(p[key], pill.dataset.opt));
-        }
-      }
-      this.shadowRoot.querySelector('[data-act="start"]')?.addEventListener("click", () =>
-        this._press(p.start, `${modeTitle} started.`)
-      );
-      this.shadowRoot.querySelector('[data-act="stop"]')?.addEventListener("click", () =>
-        this._press(p.stop, "Session stopped.")
-      );
-      for (const btn of this.shadowRoot.querySelectorAll('[data-act="refresh"]')) {
-        btn.addEventListener("click", () => this._press(p.refresh, "Synced."));
-      }
+    _paint(html) {
+      // Repaint only when this card's own output changed, and keep keyboard focus.
+      if (html === this._html) return;
+      this._html = html;
+      const fk = this.shadowRoot.activeElement?.dataset?.fk;
+      this._root.innerHTML = html;
+      if (fk) this._root.querySelector(`[data-fk="${fk}"]`)?.focus();
     }
   }
 
