@@ -4,6 +4,14 @@
 
 Local Bluetooth control and live status for **Therabody SmartGoggles**, with no cloud, no account and no phone app needed. Works with local Bluetooth adapters and [ESPHome Bluetooth proxies](https://esphome.io/components/bluetooth_proxy.html) that allow active connections.
 
+<p align="center">
+  <img src="docs/images/card-light.png" width="420" alt="The bundled SmartGoggles card in the light theme: battery chip, mode, heat and vibration pills, and a Start Sleep (15 min) button">
+</p>
+
+<p align="center">
+  <img src="docs/images/ha-device-page.png" width="720" alt="The SmartGoggles device page in Home Assistant: heat, mode and vibration selects, start and stop buttons, battery, charging, compression chamber, elapsed time, heart rate, heater target, Bluetooth range, nearest receiver, heart rate sensor switch and session duration">
+</p>
+
 ## Supported Hardware
 
 | Product | Model / SKU | FCC ID | Status |
