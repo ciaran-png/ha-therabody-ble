@@ -51,9 +51,24 @@ async def test_stop_raises_when_mask_still_reports_running(
     await coordinator.async_refresh_telemetry(keep_open=True)
     assert coordinator.state.is_running is True
     client.ignore_stop = True
-    with pytest.raises(HomeAssistantError):
+    with (
+        patch("custom_components.therabody_ble.coordinator.asyncio.sleep"),
+        pytest.raises(HomeAssistantError),
+    ):
         await coordinator.async_stop_session()
     assert coordinator.state.is_running is True
+
+
+async def test_stop_waits_for_a_slow_wind_down(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    entry = await _setup(hass, fake_bt, client)
+    coordinator = entry.runtime_data
+    await coordinator.async_refresh_telemetry(keep_open=True)
+    client.polls_until_stopped = 2
+    with patch("custom_components.therabody_ble.coordinator.asyncio.sleep"):
+        await coordinator.async_stop_session()
+    assert coordinator.state.is_running is False
 
 
 async def test_unplanned_drop_keeps_running_state(
@@ -137,3 +152,20 @@ async def test_reload_keeps_card_resource_and_remove_drops_it(
         await hass.config_entries.async_remove(entry.entry_id)
         await hass.async_block_till_done()
         assert unregister.called
+
+
+async def test_removing_the_mask_deletes_its_saved_state(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    from homeassistant.helpers.storage import Store
+
+    from custom_components.therabody_ble.const import STORAGE_VERSION
+    from custom_components.therabody_ble.coordinator import storage_key
+
+    entry = await _setup(hass, fake_bt, client)
+    await entry.runtime_data._store.async_save({"selected_mode": "focus"})
+    key = storage_key(entry.data["address"])
+    assert await Store(hass, STORAGE_VERSION, key).async_load() is not None
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await Store(hass, STORAGE_VERSION, key).async_load() is None

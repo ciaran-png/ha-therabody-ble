@@ -328,6 +328,23 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       // One listener for the life of the card, so a re-render between press and
       // release never loses a tap.
       this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+      // Hold repaints while a finger or mouse button is down, so a tap that starts
+      // during a live update still lands on the same button.
+      this._held = false;
+      this._pending = null;
+      this.shadowRoot.addEventListener("pointerdown", () => {
+        this._held = true;
+      });
+      const release = () => {
+        this._held = false;
+        if (this._pending !== null) {
+          const html = this._pending;
+          this._pending = null;
+          setTimeout(() => this._paint(html), 0);
+        }
+      };
+      this.shadowRoot.addEventListener("pointerup", release);
+      this.shadowRoot.addEventListener("pointercancel", release);
     }
 
     _onClick(ev) {
@@ -596,6 +613,10 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
 
     _paint(html) {
       // Repaint only when this card's own output changed, and keep keyboard focus.
+      if (this._held) {
+        this._pending = html;
+        return;
+      }
       if (html === this._html) return;
       this._html = html;
       const fk = this.shadowRoot.activeElement?.dataset?.fk;

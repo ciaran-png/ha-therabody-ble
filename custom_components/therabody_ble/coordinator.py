@@ -613,8 +613,18 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 await client.write_gatt_char(
                     UUID_CHAR_WRITE, build_ppg_control_frame(False), response=False
                 )
-                await asyncio.sleep(0.15)
-                if await self._async_read_status(client) and self.state.is_running:
+                # The mask can take a moment to wind down, so ask a few times before
+                # deciding it ignored the stop. No reply at all is not a refusal.
+                still_running = False
+                for _attempt in range(3):
+                    await asyncio.sleep(0.6)
+                    if not await self._async_read_status(client):
+                        still_running = False
+                        break
+                    still_running = self.state.is_running
+                    if not still_running:
+                        break
+                if still_running:
                     raise HomeAssistantError(
                         "SmartGoggles still reports a running session. Press Stop again, or press the power button on the goggles."
                     )
