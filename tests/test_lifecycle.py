@@ -1,15 +1,19 @@
 """Link lifecycle: wake, idle release, failed handshakes and unload."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
 from bleak.exc import BleakError
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 import pytest
 
-from .conftest import FakeBluetooth, make_service_info, setup_goggles
-from .fake_goggles import CONTROL, STATUS, UPLOAD, FakeGogglesGattClient
+from custom_components.therabody_ble.models import SmartGogglesState
+
+from .conftest import GOGGLES_ADDRESS, FakeBluetooth, make_service_info, setup_goggles
+from .fake_goggles import CONTROL, STATUS, UNLOCK, UPLOAD, FakeGogglesGattClient
 
 pytestmark = pytest.mark.usefixtures("patched_connect", "fast")
 
@@ -190,3 +194,98 @@ async def test_heart_rate_that_stops_coming_in_is_cleared(
     coordinator._last_heart_rate_mono -= 20
     await coordinator._async_tick(None)
     assert coordinator.state.heart_rate_bpm is None
+
+
+async def test_unlock_without_a_reply_is_sent_once_more(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    assert len(client.frames(UNLOCK)) == 1
+    await coordinator._async_disconnect()
+    client.writes.clear()
+    client.no_unlock_reply = True
+    await coordinator.async_refresh_telemetry()
+    assert len(client.frames(UNLOCK)) == 2
+
+
+def test_receiver_and_room_are_restored_together() -> None:
+    state = SmartGogglesState(address=GOGGLES_ADDRESS)
+    state.restore_from_dict({"nearest_scanner": "Bedroom proxy", "nearest_room": "Bedroom"})
+    assert (state.nearest_scanner, state.nearest_room) == ("Bedroom proxy", "Bedroom")
+    state.restore_from_dict({"nearest_scanner": "Hall proxy", "nearest_room": None})
+    assert (state.nearest_scanner, state.nearest_room) == ("Hall proxy", None)
+    # A room without its receiver says nothing.
+    state = SmartGogglesState(address=GOGGLES_ADDRESS)
+    state.restore_from_dict({"nearest_scanner": None, "nearest_room": "Bedroom"})
+    assert (state.nearest_scanner, state.nearest_room) == (None, None)
+
+
+# --- Each place that stops work once the integration unloads, on its own ---------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        lambda c: c.async_start_session(),
+        lambda c: c.async_set_heat("off"),
+        lambda c: c.async_set_hr_enabled(False),
+        lambda c: c.async_refresh_telemetry(),
+    ],
+    ids=["start", "setting", "heart_rate", "refresh"],
+)
+async def test_command_after_an_unload_is_refused_before_it_waits(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, command: Any
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    heat, connects = coordinator.state.selected_heat, client.connects
+    coordinator._stopping = True
+    async with coordinator._lock:
+        with pytest.raises(HomeAssistantError, match="shutting down"):
+            await asyncio.wait_for(command(coordinator), timeout=1)
+    assert coordinator.state.selected_heat == heat and client.connects == connects
+
+
+async def test_no_connection_is_opened_after_an_unload(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    await coordinator._async_disconnect()
+    connects = client.connects
+    coordinator._stopping = True
+    with pytest.raises(HomeAssistantError, match="shutting down"):
+        await coordinator._async_ensure_connected()
+    coordinator._last_attempt_mono = 0.0
+    coordinator._maybe_poll(woke_up=True)
+    coordinator._request_resync()
+    await settle(hass)
+    assert client.connects == connects
+
+
+@pytest.mark.parametrize("moment", ["connected", "unlocked"])
+async def test_unload_during_the_handshake_closes_the_link(
+    hass: HomeAssistant,
+    fake_bt: FakeBluetooth,
+    client: FakeGogglesGattClient,
+    patched_connect: Any,
+    moment: str,
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    await coordinator._async_disconnect()
+    client.writes.clear()
+    connect = patched_connect.side_effect
+
+    async def _connect(*args: Any, **kwargs: Any) -> Any:
+        opened = await connect(*args, **kwargs)
+        coordinator._stopping = moment == "connected"
+        return opened
+
+    def _unlocked(data: bytes) -> None:
+        coordinator._stopping = True
+
+    patched_connect.side_effect = _connect
+    client.on_write = _unlocked
+    with pytest.raises(HomeAssistantError, match="shutting down"):
+        await coordinator._async_ensure_connected()
+    assert client.is_connected is False and coordinator._client is None
+    # Nothing is written to a mask that was reached only after the unload began.
+    assert len(client.frames()) == (0 if moment == "connected" else 1)

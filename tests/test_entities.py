@@ -121,3 +121,20 @@ async def test_heart_rate_switch_reaches_a_running_mask(
     await call(hass, "switch", "turn_on", "heart_rate_sensor")
     assert client.frames(HEART_RATE)[-1][4] == 1
     assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_session_length_is_known_only_for_a_session_sent_from_here(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    await setup_goggles(hass, fake_bt)  # Runs already, started on the mask.
+    running = state_of(hass, "binary_sensor", "treatment_running")
+    assert running.state == "on" and "session_minutes" not in running.attributes
+    await call(hass, "number", "set_value", "duration", value=20)
+    running = state_of(hass, "binary_sensor", "treatment_running")
+    assert running.attributes["session_minutes"] == 20
+    await call(hass, "button", "press", "stop_session")
+    running = state_of(hass, "binary_sensor", "treatment_running")
+    assert running.state == "off" and "session_minutes" not in running.attributes
+    await call(hass, "button", "press", "start_session")
+    running = state_of(hass, "binary_sensor", "treatment_running")
+    assert running.attributes["session_minutes"] == 20
