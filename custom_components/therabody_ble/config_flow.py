@@ -24,6 +24,7 @@ from .card_setup import NOT_NOW, async_dashboard_choices, async_finish_card, pic
 from .const import CONF_LOCAL_NAME, DEFAULT_NAME, DOMAIN
 from .frontend import CARD_TYPE
 from .protocol import (
+    clean_local_name,
     is_smartgoggles_advertisement,
     model_label_from_name,
     normalize_mac,
@@ -43,16 +44,6 @@ def _is_goggles(info: BluetoothServiceInfoBleak) -> bool:
 def _short_addr(address: str) -> str:
     norm = normalize_mac(address).replace(":", "").replace("-", "")
     return norm[-4:].upper() if len(norm) >= 4 else norm
-
-
-def _heard_ago(info: BluetoothServiceInfoBleak) -> str:
-    age = max(0, int(bluetooth.MONOTONIC_TIME() - info.time))
-    if age < 10:
-        return "heard just now"
-    if age < 60:
-        return f"heard {age} seconds ago"
-    minutes = age // 60
-    return f"heard {minutes} minute{'s' if minutes != 1 else ''} ago"
 
 
 class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -93,11 +84,7 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(addr)
         self._abort_if_unique_id_configured()
         self._address = addr
-        self._local_name = (
-            discovery_info.name
-            if discovery_info.name and discovery_info.name.lower().startswith("smartgoggles")
-            else ("SmartGoggles(2nd Gen)" if model_label_from_name(discovery_info.name, discovery_info.service_data) == "SmartGoggles (2nd Gen)" else discovery_info.name)
-        )
+        self._local_name = clean_local_name(discovery_info.name, discovery_info.service_data)
         self.context["title_placeholders"] = {"name": self._title}
         return await self.async_step_bluetooth_confirm()
 
@@ -128,7 +115,7 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(picked, raise_on_progress=False)
             self._abort_if_unique_id_configured()
             self._address = picked
-            self._local_name = info.name
+            self._local_name = clean_local_name(info.name, info.service_data)
             return await self._async_next_or_finish()
 
         configured = self._async_current_ids(include_ignore=False)
@@ -144,7 +131,7 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(addr, raise_on_progress=False)
             self._abort_if_unique_id_configured()
             self._address = addr
-            self._local_name = info.name
+            self._local_name = clean_local_name(info.name, info.service_data)
             self.context["title_placeholders"] = {"name": self._title}
             return await self.async_step_bluetooth_confirm()
 
@@ -154,7 +141,7 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
         options = [
             SelectOptionDict(
                 value=addr,
-                label=f"{model_label_from_name(info.name)} {_short_addr(addr)}, {_heard_ago(info)}",
+                label=f"{model_label_from_name(info.name, info.service_data)} {_short_addr(addr)}",
             )
             for addr, info in self._discovered.items()
         ]
@@ -215,7 +202,7 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(addr, raise_on_progress=False)
         self._abort_if_unique_id_configured()
         self._address = addr
-        self._local_name = found.name
+        self._local_name = clean_local_name(found.name, found.service_data)
         self.context["title_placeholders"] = {"name": self._title}
         return self.async_show_progress_done(next_step_id="bluetooth_confirm")
 

@@ -168,6 +168,22 @@ def is_smartgoggles_advertisement(
     return False
 
 
+def clean_local_name(
+    local_name: str | None,
+    service_data: dict[str, bytes] | None = None,
+) -> str | None:
+    """Return the advertised name, or None when there is none.
+
+    Before a name has arrived, the Bluetooth stack fills in the hardware address, which
+    must not be stored as a name.
+    """
+    if local_name and local_name.strip().lower().startswith("smartgoggles"):
+        return local_name.strip()
+    if _extract_model_tag(service_data) == ADVERT_MODEL_SG2:
+        return "SmartGoggles(2nd Gen)"
+    return None
+
+
 def model_label_from_name(
     local_name: str | None,
     service_data: dict[str, bytes] | None = None,

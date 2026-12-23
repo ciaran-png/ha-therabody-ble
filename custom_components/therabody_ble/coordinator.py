@@ -75,11 +75,9 @@ from .const import (
 )
 from .models import SmartGogglesState
 from .protocol import (
-    UUID_ADVERT_MODEL,
     UUID_CHAR_HW_REV,
     UUID_CHAR_NOTIFY,
     UUID_CHAR_WRITE,
-    ADVERT_MODEL_SG2,
     HeartRateReport,
     StatusReport,
     UnlockAck,
@@ -91,6 +89,7 @@ from .protocol import (
     build_preset_upload_frame,
     build_unlock_frame,
     clamp_duration,
+    clean_local_name,
     decode_notification,
     normalize_mac,
 )
@@ -217,7 +216,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self.address = address
         self.state = SmartGogglesState(
             address=address,
-            local_name=entry.data.get(CONF_LOCAL_NAME),
+            local_name=clean_local_name(entry.data.get(CONF_LOCAL_NAME)),
         )
         self.data = self.state
         self._store: Store[dict] = Store(hass, STORAGE_VERSION, storage_key(address))
@@ -351,12 +350,10 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._last_mono_seen = bluetooth.MONOTONIC_TIME()
             self.state.in_range = True
             self.state.last_seen = dt_util.utcnow().replace(second=0, microsecond=0)
-        if info.name and info.name.lower().startswith("smartgoggles"):
-            self.state.local_name = info.name
-        elif not self.state.local_name and info.service_data:
-            for k, v in info.service_data.items():
-                if k.lower() == UUID_ADVERT_MODEL and bytes(v) == ADVERT_MODEL_SG2:
-                    self.state.local_name = "SmartGoggles(2nd Gen)"
+        if name := clean_local_name(info.name):
+            self.state.local_name = name
+        elif not self.state.local_name:
+            self.state.local_name = clean_local_name(None, info.service_data)
         if info.rssi is not None and info.rssi != 127:
             self.state.rssi = info.rssi
         if info.source:

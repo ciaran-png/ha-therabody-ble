@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import re
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
 
@@ -21,6 +22,20 @@ TO_REDACT = {
 }
 
 
+# Any other text that holds an address, such as a name stored before one was received.
+_ADDRESS_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
+
+
+def _scrub(value: Any, address: str) -> Any:
+    """Replace hardware addresses inside every string."""
+    if isinstance(value, dict):
+        return {key: _scrub(item, address) for key, item in value.items()}
+    if isinstance(value, str):
+        value = re.sub(re.escape(address), REDACTED, value, flags=re.IGNORECASE)
+        return _ADDRESS_RE.sub(REDACTED, value)
+    return value
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: SmartGogglesConfigEntry
 ) -> dict[str, Any]:
@@ -28,7 +43,8 @@ async def async_get_config_entry_diagnostics(
     state_dict = asdict(entry.runtime_data.state)
     if state_dict.get("last_seen") is not None:
         state_dict["last_seen"] = state_dict["last_seen"].isoformat()
+    address = entry.runtime_data.address
     return {
-        "entry_data": async_redact_data(dict(entry.data), TO_REDACT),
-        "state": async_redact_data(state_dict, TO_REDACT),
+        "entry_data": _scrub(async_redact_data(dict(entry.data), TO_REDACT), address),
+        "state": _scrub(async_redact_data(state_dict, TO_REDACT), address),
     }

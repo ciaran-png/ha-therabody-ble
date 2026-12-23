@@ -11,7 +11,7 @@ from .const import (
     MODE_SLEEP,
     VIB_WAVE,
 )
-from .protocol import clamp_duration
+from .protocol import clamp_duration, clean_local_name
 
 
 @dataclass(slots=True)
@@ -84,8 +84,8 @@ class SmartGogglesState:
 
     def restore_from_dict(self, data: dict[str, Any]) -> None:
         """Restore persisted fields from Home Assistant Store."""
-        if data.get("local_name"):
-            self.local_name = str(data["local_name"])
+        if name := clean_local_name(data.get("local_name")):
+            self.local_name = name
         if data.get("firmware_version"):
             self.firmware_version = str(data["firmware_version"])
         if data.get("hardware_version"):
