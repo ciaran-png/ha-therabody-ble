@@ -988,8 +988,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._generation += 1
         # Stop turns the sensor off. It stays off until there is a new session.
         self._heart_rate_corrected = True
-        self.state.pending.clear()
-        # Kept, because they are still the latest choices, but no longer on their way.
+        # Kept, because they are still the latest choices, but no longer on their way: the
+        # next report is shown as it is.
         self._unmet = {s: None if t is None else 0.0 for s, t in self._unmet.items()}
         self._status_event.set()
         confirmed = False
@@ -1084,18 +1084,17 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.pending[setting] = value
         self.async_set_updated_data(self.state)
         try:
-            # Nothing to do if a later change replaced this one, or if another command has
-            # already taken it along. Sent again if a later change cut its check short.
+            # Nothing to do if another command has already taken it along. Sent again if a
+            # later change cut its check short.
             done = False
             while not done:
                 async with self._lock:
                     self._check_wanted(generation)
-                    done = self._changes.get(setting) != change or setting not in self._unmet
+                    done = setting not in self._unmet
                     if not done:
                         done = await self._async_apply_change(setting, generation)
         except _Superseded:
-            self._raise_if_unloaded()
-            async with self._lock:  # Free once the stop is done.
+            async with self._lock:  # Free once the stop or the unload is done.
                 pass
             self._raise_if_unloaded()
             if self._stop_unconfirmed:

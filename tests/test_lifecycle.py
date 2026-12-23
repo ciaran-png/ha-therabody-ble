@@ -254,10 +254,13 @@ async def test_no_connection_is_opened_after_an_unload(
     coordinator._stopping = True
     with pytest.raises(HomeAssistantError, match="shutting down"):
         await coordinator._async_ensure_connected()
+    # And nothing in the background sets out to try.
+    finished = coordinator._bg_poll_task
     coordinator._last_attempt_mono = 0.0
     coordinator._maybe_poll(woke_up=True)
+    assert coordinator._bg_poll_task is finished
     coordinator._request_resync()
-    await settle(hass)
+    assert coordinator._bg_poll_task is finished
     assert client.connects == connects
 
 
