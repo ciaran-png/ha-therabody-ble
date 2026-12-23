@@ -33,13 +33,17 @@ const KEYS = {
   start: ["button", "start_session"],
   stop: ["button", "stop_session"],
   refresh: ["button", "refresh_status"],
+  mode: ["select", "mode"],
+  heat: ["select", "heat_level"],
+  vibration: ["select", "vibration"],
 };
 
 function make(states) {
   const calls = [];
   const hass = { entities: {}, states: {}, devices: {} };
-  hass.callService = (_domain, _service, data) =>
-    new Promise((resolve, reject) => calls.push({ id: data.entity_id, resolve, reject }));
+  hass.callService = (domain, service, data) =>
+    new Promise((resolve, reject) =>
+      calls.push({ id: data.entity_id, service: `${domain}.${service}`, option: data.option, resolve, reject }));
   for (const [key, [domain, translation_key]] of Object.entries(KEYS)) {
     const entity_id = `${domain}.${translation_key}`;
     hass.entities[entity_id] = { entity_id, device_id: "d", platform: "therabody_ble", translation_key };
@@ -60,6 +64,19 @@ const look = (card) => ({
   status: html(card).match(/<div class="status">(.*?)<\/div>/s)[1].replace(/<[^>]*>/g, "").replace(/&middot;/g, "|"),
   note: html(card).match(/<div class="note".*?<span>(.*?)<\/span>/s)?.[1] ?? "",
 });
+// Taps each enabled button of a group through the card's own click handler, or one action.
+function tap(card, { select, act }) {
+  const group = select ? html(card).match(new RegExp(`data-select="${select}".*?</div>`, "s"))[0] : html(card);
+  for (const [tag] of group.matchAll(/<button[^>]*>/g)) {
+    const data = Object.fromEntries([...tag.matchAll(/ data-([a-z]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    if (/ disabled/.test(tag) || (act && data.act !== act)) continue;
+    const el = { disabled: false, dataset: data };
+    el.closest = (what) => (what === "button" ? el : select ? { dataset: { select } } : null);
+    card._onClick({ target: el });
+    if (act) return;
+  }
+}
+const sent = (calls) => calls.map((c) => [c.service, c.id, c.option].filter(Boolean));
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const out = {};
@@ -97,6 +114,25 @@ out.lost = look(make({ running: ["unknown", { last_known: "running" }], in_range
   calls[0].reject(new Error("not confirmed"));
   await tick();
   out.stopFailed = look(card);
+}
+{
+  const { card, calls } = make({ running: "off", in_range: "on", mode: "sleep", heat: "low", vibration: "wave" });
+  for (const select of ["mode", "heat", "vibration"]) tap(card, { select });
+  out.pills = sent(calls);
+}
+{
+  const { card, calls } = make({ running: on, in_range: "on", mode: "sleep" });
+  tap(card, { act: "stop" });
+  calls[0].resolve();
+  await tick();
+  tap(card, { act: "start" });
+  out.actions = sent(calls);
+}
+{
+  const gone = Object.fromEntries(Object.keys(KEYS).map((key) => [key, "unavailable"]));
+  const { card, calls } = make(gone);
+  for (const select of ["mode", "heat", "vibration"]) tap(card, { select });
+  out.unavailablePills = sent(calls);
 }
 console.log(JSON.stringify(out));
 process.exit(0);

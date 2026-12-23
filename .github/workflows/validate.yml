@@ -25,7 +25,9 @@ jobs:
       - name: Install test dependencies
         run: pip install -r requirements_test.txt
       - name: Lint
-        run: ruff check .
+        run: |
+          ruff check .
+          node --check custom_components/therabody_ble/frontend/therabody-goggles-card.js
       - name: Run unit and integration tests
         run: pytest -v
       - name: Run no-secrets & metadata audit

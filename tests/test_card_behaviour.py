@@ -9,6 +9,12 @@ from typing import Any
 
 import pytest
 
+from custom_components.therabody_ble.const import (
+    HEAT_LEVELS,
+    SESSION_MODES,
+    VIBRATION_MODES,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")
 
@@ -57,3 +63,24 @@ def test_unknown_is_not_shown_as_ready_or_off(card: dict[str, Any]) -> None:
 def test_total_time_only_for_a_session_sent_from_here(card: dict[str, Any]) -> None:
     assert card["running"]["status"] == "Sleep running | 12:00 / 15:00"
     assert card["maskStarted"]["status"] == "Sleep running | 12:00"
+
+
+def test_each_pill_selects_its_own_option(card: dict[str, Any]) -> None:
+    offered = {
+        "select.mode": SESSION_MODES,
+        "select.heat_level": HEAT_LEVELS,
+        "select.vibration": VIBRATION_MODES,
+    }
+    assert sorted(card["pills"]) == sorted(
+        ["select.select_option", entity_id, option]
+        for entity_id, options in offered.items()
+        for option in options
+    )
+    assert card["unavailablePills"] == []
+
+
+def test_start_and_stop_press_their_own_button(card: dict[str, Any]) -> None:
+    assert card["actions"] == [
+        ["button.press", "button.stop_session"],
+        ["button.press", "button.start_session"],
+    ]
