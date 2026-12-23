@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -23,6 +24,16 @@ class SmartGogglesBinarySensorDescription(BinarySensorEntityDescription):
     """Describe a SmartGoggles binary sensor."""
 
     value_fn: Callable[[SmartGogglesState], bool | None]
+    extra_fn: Callable[[SmartGogglesState], dict[str, Any]] | None = None
+
+
+def _running_attributes(state: SmartGogglesState) -> dict[str, Any]:
+    """The length of a session started here, or what was last known of a lost one."""
+    if state.is_running and state.session_minutes is not None:
+        return {"session_minutes": state.session_minutes}
+    if state.is_running is None and state.last_known_running:
+        return {"last_known": "running"}
+    return {}
 
 
 BINARY_SENSORS: tuple[SmartGogglesBinarySensorDescription, ...] = (
@@ -37,6 +48,7 @@ BINARY_SENSORS: tuple[SmartGogglesBinarySensorDescription, ...] = (
         translation_key="treatment_running",
         device_class=BinarySensorDeviceClass.RUNNING,
         value_fn=lambda s: s.is_running,
+        extra_fn=_running_attributes,
     ),
     SmartGogglesBinarySensorDescription(
         key="in_bluetooth_range",
@@ -73,3 +85,9 @@ class SmartGogglesBinarySensor(SmartGogglesEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         return self.entity_description.value_fn(self.coordinator.state)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.extra_fn:
+            return self.entity_description.extra_fn(self.coordinator.state)
+        return None

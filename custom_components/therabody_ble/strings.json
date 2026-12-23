@@ -155,6 +155,59 @@
       }
     }
   },
+  "exceptions": {
+    "change_not_sent": {
+      "message": "The setting is saved for the next session, but it could not be sent to the goggles. If a treatment is running, it continues as it was."
+    },
+    "change_session_over": {
+      "message": "The setting is saved for the next session, but was not sent: the treatment has reached the set session duration. Press Start session to apply it with a fresh duration."
+    },
+    "change_unconfirmed": {
+      "message": "The setting was sent, but the goggles did not confirm it. If the treatment does not feel right, press the power button on the goggles."
+    },
+    "connect_failed": {
+      "message": "Could not connect to SmartGoggles. Make sure the goggles are turned on and nearby and the Therabody app is closed, then try again."
+    },
+    "heart_rate_not_sent": {
+      "message": "The heart rate sensor setting is saved, but it could not be sent to the goggles."
+    },
+    "integration_stopping": {
+      "message": "The SmartGoggles integration is shutting down. Nothing was sent to the goggles."
+    },
+    "mask_not_heard": {
+      "message": "SmartGoggles cannot be reached. Turn it on with the power button on the goggles, keep it near a Bluetooth adapter or proxy, then try again."
+    },
+    "no_status": {
+      "message": "The goggles connected but did not report their status. Try again."
+    },
+    "start_blocked_by_fault": {
+      "message": "The goggles report a heater or battery fault ({fault}), so the session was not started. The meaning of this fault code is inferred. Turn the goggles off and let them cool down before trying again."
+    },
+    "start_cancelled": {
+      "message": "The start was cancelled because Stop was pressed."
+    },
+    "start_failed": {
+      "message": "Could not send the settings to the goggles. The session was not started."
+    },
+    "start_refused": {
+      "message": "The goggles did not start. They still report that no treatment is running."
+    },
+    "start_unconfirmed": {
+      "message": "The goggles did not confirm the start. A treatment may be running. To stop it, press Stop session or press the power button on the goggles."
+    },
+    "status_failed": {
+      "message": "Could not read the status of the goggles. Try again."
+    },
+    "stop_refused": {
+      "message": "The goggles still report a running treatment. Press Stop session again, or press the power button on the goggles."
+    },
+    "stop_unconfirmed": {
+      "message": "Could not confirm that the goggles stopped. To stop the treatment, press the power button on the goggles."
+    },
+    "stop_unreachable": {
+      "message": "Could not reach the goggles to stop them. If a treatment is running, press the power button on the goggles."
+    }
+  },
   "selector": {
     "add_card": {
       "options": {

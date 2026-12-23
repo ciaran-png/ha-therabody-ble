@@ -11,7 +11,9 @@ PRESENCE_TIMEOUT_SECONDS = 120
 CONNECT_TIMEOUT_SECONDS = 20.0
 CONNECT_MAX_ATTEMPTS = 2
 DISCONNECT_TIMEOUT_SECONDS = 5.0
-HANDSHAKE_WAIT_SECONDS = 3.0
+UNLOCK_REPLY_SECONDS = 1.5
+STATUS_REPLY_SECONDS = 2.0
+WRITE_TIMEOUT_SECONDS = 5.0
 IDLE_DISCONNECT_SECONDS = 45.0
 STATUS_POLL_INTERVAL_SECONDS = 300
 
@@ -34,6 +36,7 @@ VIB_PULSE = "pulse"
 VIBRATION_MODES = (VIB_OFF, VIB_LOW, VIB_HIGH, VIB_WAVE, VIB_PULSE)
 
 CHAMBER_STATES = ("released", "inflated", "hold")
+# Fault code 0 (OK) was seen on the mask. The names of the other codes are inferred.
 ERROR_STATES = (
     "none",
     "heater_temperature",
@@ -45,6 +48,9 @@ ERROR_STATES = (
     "battery_heater_and_heart_rate",
     "unknown_error",
 )
+
+# Faults that name the heater or the battery. Start is refused while one is reported.
+START_BLOCKING_FAULTS = frozenset(e for e in ERROR_STATES if "heater" in e or "battery" in e)
 
 MIN_DURATION_MINUTES = 1
 MAX_DURATION_MINUTES = 30

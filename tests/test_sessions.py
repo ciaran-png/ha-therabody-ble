@@ -1,0 +1,644 @@
+"""Start, stop and setting changes: what is written, and what Home Assistant then claims."""
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+import pytest
+
+from custom_components.therabody_ble.coordinator import SmartGogglesCoordinator
+
+from .conftest import FakeBluetooth, setup_goggles
+from .fake_goggles import (
+    CONTROL,
+    HEART_RATE,
+    KNOWN_FRAMES,
+    STATUS,
+    UPLOAD,
+    FakeGogglesGattClient,
+    control_frame,
+    upload_frame,
+)
+from .test_entities import call, state_of
+
+pytestmark = pytest.mark.usefixtures("patched_connect", "fast")
+
+STOP_SLEEP = control_frame("sleep", False)
+SETTERS = [
+    ("async_set_mode", "focus"),
+    ("async_set_heat", "high"),
+    ("async_set_vibration", "pulse"),
+    ("async_set_duration", 20),
+]
+
+
+@pytest.fixture
+async def goggles(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> SmartGogglesCoordinator:
+    """A mask that is connected and running Sleep at Low heat."""
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    assert coordinator.state.is_running is True
+    client.writes.clear()
+    return coordinator
+
+
+async def settle(hass: HomeAssistant) -> None:
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def starts(client: FakeGogglesGattClient) -> list[bytes]:
+    return [f for f in client.frames(CONTROL) if f[6] == 1]
+
+
+# --- Setting changes -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("setter", "value"), SETTERS)
+async def test_setting_changed_during_a_stop_is_not_sent(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any
+) -> None:
+    stop = asyncio.create_task(goggles.async_stop_session())
+    await asyncio.sleep(0.05)
+    assert client.frames(CONTROL)
+    await getattr(goggles, setter)(value)
+    await stop
+    await settle(hass)
+    assert client.frames(UPLOAD) == [] and starts(client) == []
+    assert client.running is False
+    assert goggles.state.is_running is False
+
+
+async def test_setting_queued_before_a_stop_is_dropped_too(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.ignore_stop = True
+    async with goggles._lock:
+        change = asyncio.create_task(goggles.async_set_heat("high"))
+        await asyncio.sleep(0)
+        stop = asyncio.create_task(goggles.async_stop_session())
+        await asyncio.sleep(0)
+    await change
+    with pytest.raises(HomeAssistantError):
+        await stop
+    assert client.frames(UPLOAD) == [] and starts(client) == []
+
+
+@pytest.mark.parametrize(("setter", "value"), SETTERS)
+async def test_setting_on_stale_running_state_does_not_start_an_idle_mask(
+    goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any
+) -> None:
+    client.preset_pos = 0  # Ended on its own timer; nothing was reported yet.
+    await getattr(goggles, setter)(value)
+    assert client.frames(UPLOAD, CONTROL) == []
+    assert client.running is False
+    assert goggles.state.is_running is False
+    assert getattr(goggles.state, setter.replace("async_set", "selected")) == value
+
+
+@pytest.mark.parametrize(("setter", "value"), SETTERS)
+async def test_setting_is_kept_but_not_sent_when_the_mask_does_not_answer(
+    goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any
+) -> None:
+    client.silent = True
+    with pytest.raises(HomeAssistantError):
+        await getattr(goggles, setter)(value)
+    assert client.frames(UPLOAD, CONTROL) == []
+    assert getattr(goggles.state, setter.replace("async_set", "selected")) == value
+
+
+@pytest.mark.parametrize(
+    ("setter", "value", "expected"),
+    [
+        ("async_set_mode", "focus", ("focus", "low", "wave", 14)),
+        ("async_set_heat", "off", ("sleep", "off", "wave", 14)),
+        ("async_set_vibration", "pulse", ("sleep", "low", "pulse", 14)),
+        ("async_set_duration", 20, ("sleep", "low", "wave", 20)),
+    ],
+)
+async def test_setting_on_a_running_mask_sends_that_change_and_no_extra_time(
+    goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any, expected: tuple
+) -> None:
+    # 45 of 15 x 60 seconds have passed, so 14 whole minutes are left.
+    await getattr(goggles, setter)(value)
+    assert client.frames(UPLOAD, CONTROL) == [
+        upload_frame(*expected),
+        control_frame(expected[0], True),
+    ]
+
+
+async def test_repeated_changes_never_add_up_to_a_longer_session(
+    goggles: Any, client: FakeGogglesGattClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mask resets its elapsed time on every start; the end stays where it was."""
+    clock = time.monotonic
+    offset = 0.0
+    monkeypatch.setattr(
+        "custom_components.therabody_ble.coordinator.time.monotonic", lambda: clock() + offset
+    )
+    await goggles.async_start_session()
+    sent = [client.frames(UPLOAD)[-1][15]]
+    for heat in ("off", "low", "medium"):
+        offset += 240
+        client.elapsed += 240
+        await goggles.async_set_heat(heat)
+        sent.append(client.frames(UPLOAD)[-1][15])
+    assert sent == [15, 10, 6, 2]
+    # The time is up. Turning something up is not sent any more, turning it down is.
+    offset += 240
+    client.elapsed += 240
+    client.writes.clear()
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await goggles.async_set_heat("high")
+    assert client.frames(UPLOAD, CONTROL) == []
+    await goggles.async_set_heat("off")
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "off", "wave", 1)]
+
+
+async def test_an_unconfirmed_change_does_not_lose_track_of_the_end(
+    hass: HomeAssistant,
+    goggles: Any,
+    client: FakeGogglesGattClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = time.monotonic
+    offset = 0.0
+    monkeypatch.setattr(
+        "custom_components.therabody_ble.coordinator.time.monotonic", lambda: clock() + offset
+    )
+    await goggles.async_start_session()
+    offset += 600
+    client.elapsed += 600
+
+    def _mute(data: bytes) -> None:
+        client.silent = client.silent or data[2] == CONTROL
+
+    client.on_write = _mute
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await goggles.async_set_heat("off")
+    client.on_write, client.silent = None, False
+    await settle(hass)
+    await goggles.async_set_vibration("pulse")
+    assert [f[15] for f in client.frames(UPLOAD)] == [15, 4, 4]
+
+
+async def test_report_between_a_change_and_its_upload_does_not_undo_it(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    async with goggles._lock:
+        change = asyncio.create_task(goggles.async_set_heat("off"))
+        await asyncio.sleep(0)
+        client.send_status()  # Still 37 C.
+        assert goggles.state.shown("heat") == "off"
+        await asyncio.sleep(0)
+        client.send_status()
+    await change
+    assert [f[10] for f in client.frames(UPLOAD)] == [0]
+    assert goggles.state.shown("heat") == "off"
+
+
+async def test_change_during_a_refresh_with_a_slow_reply(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.reply_delay = 0.01
+    refresh = asyncio.create_task(goggles.async_refresh_telemetry(keep_open=True))
+    await asyncio.sleep(0)
+    await goggles.async_set_heat("off")
+    await refresh
+    assert [f[10] for f in client.frames(UPLOAD)] == [0]
+    assert client.heat_celsius == 0
+    assert goggles.state.shown("heat") == "off"
+
+
+async def test_heat_then_mode_queued_together_agree_on_the_mode(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await asyncio.gather(goggles.async_set_heat("off"), goggles.async_set_mode("focus"))
+    frames = client.frames(UPLOAD, CONTROL)
+    for upload, start in zip(frames[::2], frames[1::2], strict=True):
+        assert upload[4] - 128 == start[5]
+        assert upload[10] == 0
+    assert client.preset_pos == 2 and client.heat_celsius == 0
+
+
+async def test_report_that_lags_behind_a_change_does_not_bring_the_old_heat_back(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    def _lag(data: bytes) -> None:
+        if data[2] == STATUS:
+            client.heat_celsius = 37
+
+    client.on_write = _lag
+    await goggles.async_set_heat("off")
+    assert goggles.state.shown("heat") == "off"
+    await goggles.async_set_vibration("pulse")
+    assert client.frames(UPLOAD)[-1][10] == 0
+
+
+async def test_session_ending_between_upload_and_start_is_left_alone(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    def _ends(data: bytes) -> None:
+        if data[2] == UPLOAD:
+            client.preset_pos = 0
+            client.send_status()
+
+    client.on_write = _ends
+    await goggles.async_set_heat("high")
+    assert starts(client) == [] and client.running is False
+
+
+async def test_session_started_on_the_mask_does_not_change_the_saved_settings(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.preset_pos, client.heat_celsius, client.motor = 1, 43, 90
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert state_of(hass, "select", "heat_level").state == "high"
+    assert state_of(hass, "select", "mode").state == "smart_relax"
+    client.preset_pos = 0
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert state_of(hass, "select", "heat_level").state == "low"
+    await call(hass, "button", "press", "start_session")
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "low", "wave", 15)]
+
+
+# --- Stop ------------------------------------------------------------------------
+
+
+async def test_stop_without_any_answer_is_an_error_and_not_off(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.silent = client.ignore_stop = True
+    with pytest.raises(HomeAssistantError, match="power button on the goggles"):
+        await call(hass, "button", "press", "stop_session")
+    assert client.frames(CONTROL) == [STOP_SLEEP] * 3
+    assert state_of(hass, "binary_sensor", "treatment_running").state != "off"
+    # It keeps looking instead of going quiet, and corrects itself once it hears.
+    await settle(hass)
+    client.silent, client.preset_pos = False, 0
+    goggles._last_attempt_mono = 0.0
+    await goggles._async_tick(None)
+    await settle(hass)
+    assert goggles.state.is_running is False
+
+
+async def test_lost_stop_frame_is_sent_again(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.lost_stops = 1
+    await goggles.async_stop_session()
+    assert client.frames(CONTROL) == [STOP_SLEEP] * 2
+    assert client.running is False and goggles.state.is_running is False
+
+
+async def test_stop_is_sent_even_when_the_status_poll_cannot_be_written(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.fail_writes = {STATUS: 1, HEART_RATE: 1}
+    await goggles.async_stop_session()
+    assert STOP_SLEEP in client.frames(CONTROL)
+    assert client.running is False and goggles.state.is_running is False
+
+
+async def test_stop_survives_one_failed_write_of_its_own(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.fail_writes = {CONTROL: 1}
+    await goggles.async_stop_session()
+    assert client.frames(CONTROL) == [STOP_SLEEP]
+    assert goggles.state.is_running is False
+
+
+async def test_stop_is_the_first_thing_written(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await goggles.async_stop_session()
+    assert client.frames()[0] == STOP_SLEEP
+
+
+async def test_stop_that_cannot_connect_says_so(
+    goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    fake_bt.ble_device = None
+    client.drop_link()
+    with pytest.raises(HomeAssistantError, match="Could not reach the goggles"):
+        await goggles.async_stop_session()
+    assert goggles.state.is_running is not False
+
+
+async def test_refused_stop_keeps_the_link_and_the_running_state(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.ignore_stop = True
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_stop_session()
+    await settle(hass)
+    assert goggles.state.is_running is True and client.is_connected
+
+
+async def test_confirmed_stop_keeps_the_charging_state(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.charging = 1
+    await goggles.async_stop_session()
+    assert goggles.state.is_running is False
+    assert goggles.state.is_charging is True and client.is_connected
+
+
+# --- Start -----------------------------------------------------------------------
+
+
+async def _idle(goggles: Any, client: FakeGogglesGattClient) -> None:
+    client.preset_pos = 0
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert goggles.state.is_running is False
+    client.writes.clear()
+
+
+async def test_start_with_a_failed_heart_rate_write_still_counts(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    client.fail_writes = {HEART_RATE: 1}
+    await goggles.async_start_session()
+    assert client.running and goggles.state.is_running is True
+
+
+async def test_start_that_fails_after_the_start_frame_is_not_off(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+
+    def _break(data: bytes) -> None:
+        if data[2] == CONTROL:
+            client.fail_writes = {STATUS: 1, HEART_RATE: 1}
+
+    client.on_write = _break
+    with pytest.raises(HomeAssistantError, match="may be running"):
+        await goggles.async_start_session()
+    assert client.running and goggles.state.is_running is not False
+    await settle(hass)
+    assert goggles.state.is_running is True
+
+
+@pytest.mark.parametrize("command", [UPLOAD, CONTROL])
+async def test_start_with_a_failed_write_is_an_error(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, command: int
+) -> None:
+    await _idle(goggles, client)
+    client.fail_writes = {command: 1}
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_start_session()
+    await settle(hass)
+    assert client.running is False and goggles.state.is_running is False
+
+
+async def test_ignored_start_is_an_error_and_never_shows_running(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    client.ignore_start, client.reply_delay = True, 0.005
+    seen = []
+    goggles.async_add_listener(lambda: seen.append(goggles.state.is_running))
+    with pytest.raises(HomeAssistantError, match="did not start"):
+        await goggles.async_start_session()
+    assert True not in seen and goggles.state.is_running is False
+
+
+async def test_start_without_an_answer_is_unknown(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+
+    def _mute(data: bytes) -> None:
+        client.silent = client.silent or data[2] == CONTROL
+
+    client.on_write = _mute
+    with pytest.raises(HomeAssistantError, match="may be running"):
+        await goggles.async_start_session()
+    assert goggles.state.is_running is None
+
+
+async def test_silent_mask_is_not_started(goggles: Any, client: FakeGogglesGattClient) -> None:
+    await _idle(goggles, client)
+    client.silent = True
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_start_session()
+    assert client.frames(UPLOAD, CONTROL) == []
+
+
+@pytest.mark.parametrize("fault", [1, 2, 3, 5, 6, 7])
+async def test_temperature_or_battery_fault_blocks_start_but_not_stop(
+    goggles: Any, client: FakeGogglesGattClient, fault: int
+) -> None:
+    await _idle(goggles, client)
+    client.fault = fault
+    with pytest.raises(HomeAssistantError, match="fault"):
+        await goggles.async_start_session()
+    assert client.frames(UPLOAD, CONTROL) == []
+    client.preset_pos = 3
+    await goggles.async_stop_session()
+    assert client.running is False
+
+
+async def test_stop_cancels_a_start_that_is_still_connecting(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    await _idle(goggles, client)
+    await goggles._async_disconnect()
+    connect, gate = patched_connect.side_effect, asyncio.Event()
+
+    async def _slow(*args: Any, **kwargs: Any) -> Any:
+        await gate.wait()
+        return await connect(*args, **kwargs)
+
+    patched_connect.side_effect = _slow
+    start = asyncio.create_task(goggles.async_start_session())
+    await asyncio.sleep(0.01)
+    stop = asyncio.create_task(goggles.async_stop_session())
+    await asyncio.sleep(0.01)
+    gate.set()
+    with pytest.raises(HomeAssistantError, match="cancelled"):
+        await start
+    await stop
+    assert client.frames(UPLOAD) == [] and starts(client) == []
+    assert goggles.state.is_running is False
+
+
+async def test_stop_after_the_start_frame_still_wins(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    start = asyncio.create_task(goggles.async_start_session())
+    while not starts(client):
+        await asyncio.sleep(0)
+    await goggles.async_stop_session()
+    with pytest.raises(HomeAssistantError, match="cancelled"):
+        await start
+    assert client.running is False and goggles.state.is_running is False
+
+
+async def test_start_cancelled_by_its_caller_is_not_shown_as_off(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    client.reply_delay = 0.02
+    start = asyncio.create_task(goggles.async_start_session())
+    while not starts(client):
+        await asyncio.sleep(0.001)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    assert goggles.state.is_running is not False
+
+
+# --- Unknown is not off ------------------------------------------------------------
+
+
+async def test_never_read_mask_is_unknown(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    fake_bt.ble_device = None
+    await setup_goggles(hass, fake_bt)
+    for domain, key in (
+        ("binary_sensor", "treatment_running"),
+        ("binary_sensor", "charging"),
+        ("sensor", "chamber_state"),
+        ("sensor", "error"),
+        ("sensor", "elapsed_time"),
+    ):
+        assert state_of(hass, domain, key).state == "unknown", key
+
+
+async def test_contact_lost_while_running_is_unknown_then_read_again(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    device, fake_bt.ble_device = fake_bt.ble_device, None
+    client.drop_link()
+    await settle(hass)
+    fake_bt.heard.clear()
+    goggles._last_mono_seen = None
+    await goggles._async_tick(None)
+    running = state_of(hass, "binary_sensor", "treatment_running")
+    assert running.state == "unknown" and running.attributes["last_known"] == "running"
+    for domain, key in (
+        ("binary_sensor", "charging"),
+        ("sensor", "chamber_state"),
+        ("sensor", "error"),
+        ("sensor", "elapsed_time"),
+        ("sensor", "heat_temperature"),
+    ):
+        assert state_of(hass, domain, key).state == "unknown", key
+
+    fake_bt.ble_device = device
+    goggles._last_attempt_mono = 0.0
+    fake_bt.advertise()
+    await settle(hass)
+    assert goggles.state.is_running is True
+
+
+async def test_idle_mask_switched_off_stays_not_running(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    await _idle(goggles, client)
+    await goggles._async_disconnect()
+    fake_bt.heard.clear()
+    goggles._last_mono_seen = None
+    await goggles._async_tick(None)
+    assert goggles.state.in_range is False
+    assert goggles.state.is_running is False
+
+
+async def test_refresh_without_an_answer_is_an_error(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    client.silent = True
+    with pytest.raises(HomeAssistantError, match="did not report"):
+        await goggles.async_refresh_telemetry()
+    assert client.is_connected is False
+    assert goggles.state.is_running is None
+
+
+# --- Unload --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["start", "heat"])
+async def test_command_queued_behind_an_unload_does_nothing(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, command: str
+) -> None:
+    connects = client.connects
+    async with goggles._lock:
+        unload = asyncio.create_task(
+            hass.config_entries.async_unload(goggles.config_entry.entry_id)
+        )
+        while not goggles._stopping:
+            await asyncio.sleep(0)
+        action = goggles.async_start_session() if command == "start" else goggles.async_set_heat("high")
+        queued = asyncio.create_task(action)
+        await asyncio.sleep(0)
+    with pytest.raises(HomeAssistantError):
+        await queued
+    assert await unload
+    assert client.connects == connects and client.is_connected is False
+    assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_unload_during_a_connect_closes_the_new_link(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    await _idle(goggles, client)
+    await goggles._async_disconnect()
+    connect, gate = patched_connect.side_effect, asyncio.Event()
+
+    async def _slow(*args: Any, **kwargs: Any) -> Any:
+        await gate.wait()
+        return await connect(*args, **kwargs)
+
+    patched_connect.side_effect = _slow
+    start = asyncio.create_task(goggles.async_start_session())
+    await asyncio.sleep(0.01)
+    unload = asyncio.create_task(hass.config_entries.async_unload(goggles.config_entry.entry_id))
+    while not goggles._stopping:
+        await asyncio.sleep(0)
+    gate.set()
+    with pytest.raises(HomeAssistantError):
+        await start
+    assert await unload
+    assert client.is_connected is False
+    assert client.frames(UPLOAD, CONTROL) == []
+
+
+# --- The closed list of frames ---------------------------------------------------------
+
+
+async def test_everything_written_was_already_possible_in_0_1_0(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    """Every command once, well and badly. Only the stop frame may repeat for one press."""
+    for heat in ("off", "low", "medium", "high"):
+        await goggles.async_set_heat(heat)
+    for vibration in ("off", "low", "high", "wave", "pulse"):
+        await goggles.async_set_vibration(vibration)
+    for mode in ("smart_relax", "focus", "sleep"):
+        await goggles.async_set_mode(mode)
+    for minutes in (-3, 1, 30, 999):
+        await goggles.async_set_duration(minutes)
+    for enabled in (False, True):
+        await goggles.async_set_hr_enabled(enabled)
+    await goggles._async_tick(None)
+    await goggles.async_stop_session()
+    await goggles.async_start_session()
+    client.ignore_stop = client.silent = True
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_stop_session()
+    await settle(hass)
+
+    written = set(client.frames())
+    assert written <= KNOWN_FRAMES and FakeGogglesGattClient.rejected == []
+    # Uploads, starts and stops as many times as something asked for them.
+    assert len(client.frames(UPLOAD)) == len(starts(client)) == 4 + 5 + 3 + 4 + 1
+    assert len(client.frames(CONTROL)) - len(starts(client)) == 1 + 3

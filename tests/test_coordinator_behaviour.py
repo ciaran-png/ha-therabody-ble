@@ -88,7 +88,8 @@ async def test_absent_mask_goes_out_of_range(
     coordinator._last_mono_seen = None
     await coordinator._async_tick(None)
     assert coordinator.state.in_range is False
-    assert coordinator.state.is_running is False
+    # Silence does not show that the treatment ended.
+    assert coordinator.state.is_running is None
 
 
 async def test_update_entity_keeps_entities_available(

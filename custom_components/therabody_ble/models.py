@@ -1,7 +1,7 @@
 """Runtime state model for Therabody SmartGoggles BLE."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime as dt
 from typing import Any
 
@@ -16,25 +16,37 @@ from .protocol import clamp_duration
 
 @dataclass(slots=True)
 class SmartGogglesState:
-    """Current and persisted state for one SmartGoggles device."""
+    """Current and persisted state for one SmartGoggles device.
+
+    None in a live field means unknown: the mask has not said, or can no longer be
+    heard. ``is_running`` is False only after the mask itself reported idle.
+    """
 
     address: str
     local_name: str | None = None
     firmware_version: str | None = None
     hardware_version: str | None = None
     battery_level: int | None = None
-    is_charging: bool = False
-    is_running: bool = False
+    is_charging: bool | None = None
+    is_running: bool | None = None
+    # What the last status report said, kept while is_running is unknown.
+    last_known_running: bool = False
+    # Minutes sent with the running session; None if it was not started from here.
+    session_minutes: int | None = None
+    # What the user chose here, used by Start and saved.
     selected_mode: str = MODE_SLEEP
     selected_heat: str = HEAT_LOW
     selected_vibration: str = VIB_WAVE
     selected_duration: int = DEFAULT_DURATION_MINUTES
+    # What the running session reports, and choices still on their way to the mask.
+    reported: dict[str, str] = field(default_factory=dict)
+    pending: dict[str, str] = field(default_factory=dict)
     hr_sensor_enabled: bool = True
     heat_temperature: int | None = None
-    elapsed_seconds: int = 0
-    active_chamber: int = 0
-    chamber_state: str = "released"
-    error: str = "none"
+    elapsed_seconds: int | None = None
+    active_chamber: int | None = None
+    chamber_state: str | None = None
+    error: str | None = None
     button_press_count: int = 0
     last_hw_clicks: int | None = None
     heart_rate_bpm: int | None = None
@@ -43,6 +55,14 @@ class SmartGogglesState:
     nearest_room: str | None = None
     last_seen: dt.datetime | None = None
     in_range: bool = False
+
+    def shown(self, setting: str) -> str:
+        """The mode, heat or vibration to show: on its way, then running, then chosen."""
+        if setting in self.pending:
+            return self.pending[setting]
+        if self.is_running and setting in self.reported:
+            return self.reported[setting]
+        return getattr(self, f"selected_{setting}")
 
     def to_store_dict(self) -> dict[str, Any]:
         """Serialize fields persisted across Home Assistant restarts."""
