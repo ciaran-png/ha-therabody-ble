@@ -84,6 +84,7 @@ class FakeGogglesGattClient:
         # How it misbehaves.
         self.ignore_start = False
         self.ignore_stop = False
+        self.ignore_upload = False
         self.silent = False
         self.silent_after: int | None = None
         self.no_unlock_reply = False
@@ -148,7 +149,8 @@ class FakeGogglesGattClient:
             if not self.no_unlock_reply:
                 self._emit(UNLOCK, b"\x01")
         elif cmd == UPLOAD:
-            self._uploaded = data
+            if not self.ignore_upload:
+                self._uploaded = data
         elif cmd == CONTROL:
             self._control(data)
         elif cmd == HEART_RATE:

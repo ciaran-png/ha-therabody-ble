@@ -108,6 +108,8 @@ _SAVE_DELAY_SECONDS = 1.0
 _CONFIRM_ATTEMPTS = 3
 # How long a sent choice outranks a report that still carries the old value.
 _REPORT_LAG_SECONDS = 10.0
+# While it does, the mask is asked this often whether it has taken the settings over.
+_SETTINGS_POLL_SECONDS = 1.0
 # Slack when deciding whether elapsed time belongs to the session started from here.
 _SAME_SESSION_SLACK_SECONDS = 30.0
 _SESSION_SETTINGS = ("mode", "heat", "vibration")
@@ -864,8 +866,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         """Send one preset and its start frame, and report what the mask says it did.
 
         Everything is built from the arguments, so a report that arrives in between
-        cannot change what is sent. Returns False if the mask says it is idle.
+        cannot change what is sent. Returns False if the mask says it is idle, and raises
+        if it keeps reporting other settings than it was sent.
         """
+        # A change with a higher number was made after these settings were put together.
+        built_at = self._change_count
         mode = settings["mode"]
         upload = build_preset_upload_frame(
             mode=mode,
@@ -875,6 +880,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         )
         start_sent = False
         outcome: bool | None = None
+        differs: set[str] = set()
         try:
             self._check_wanted(generation)
             await self._async_write(client, upload)
@@ -917,6 +923,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     self._unmet.pop("duration", None)
                 self._save_soon()
                 self.async_set_updated_data(self.state)
+                differs = await self._async_compare_settings(
+                    client, settings, built_at, generation
+                )
+                if self.state.is_running is False:
+                    outcome = False
         except _BLE_ERRORS as err:
             outcome = None
             await self._async_disconnect()
@@ -929,7 +940,33 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if outcome is None:
             self._request_resync()
             raise _error(unconfirmed)
+        if outcome and differs:
+            for setting in differs:
+                self.state.pending.pop(setting, None)
+            self.async_set_updated_data(self.state)
+            raise _error("change_unconfirmed")
         return outcome
+
+    async def _async_compare_settings(
+        self, client: BleakClient, settings: dict[str, str], built_at: int, generation: int
+    ) -> set[str]:
+        """Return the settings that the running mask never reported as they were sent.
+
+        Its reports may lag behind, so it is asked for a while. A newer change ends that
+        early: it sends all settings again and is compared itself.
+        """
+        differs = {s for s, value in settings.items() if self.state.reported.get(s) != value}
+        for _poll in range(round(_REPORT_LAG_SECONDS / _SETTINGS_POLL_SECONDS)):
+            if not differs or not self.state.is_running:
+                break
+            if any(number > built_at for number in self._changes.values()):
+                return set()
+            await asyncio.sleep(_SETTINGS_POLL_SECONDS)
+            self._check_wanted(generation)
+            await self._async_read_status(client)
+            self._check_wanted(generation)
+            differs = {s for s in differs if self.state.reported.get(s) != settings[s]}
+        return differs
 
     async def async_stop_session(self) -> None:
         """Stop the running treatment. Returns only once the mask has reported idle."""
@@ -1026,12 +1063,15 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.pending[setting] = value
         self.async_set_updated_data(self.state)
         try:
-            async with self._lock:
-                self._check_wanted(generation)
-                # Nothing to do if a later change replaced this one, or if the command
-                # before it has already taken it along.
-                if self._changes.get(setting) == change and setting in self._unmet:
-                    await self._async_apply_change(setting, generation)
+            # Nothing to do if a later change replaced this one, or if another command has
+            # already taken it along. Sent again if a later change cut its check short.
+            done = False
+            while not done:
+                async with self._lock:
+                    self._check_wanted(generation)
+                    done = self._changes.get(setting) != change or setting not in self._unmet
+                    if not done:
+                        done = await self._async_apply_change(setting, generation)
         except _Superseded:
             self._raise_if_unloaded()
         finally:
@@ -1043,8 +1083,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     self.state.pending.pop(setting, None)
             self.async_set_updated_data(self.state)
 
-    async def _async_apply_change(self, setting: str, generation: int) -> None:
-        """Send a changed setting to a running mask. Never starts an idle one."""
+    async def _async_apply_change(self, setting: str, generation: int) -> bool:
+        """Send a changed setting to a running mask. Never starts an idle one.
+
+        Returns False if the mask still has to report the setting.
+        """
         try:
             client = await self._async_ensure_connected()
         except HomeAssistantError as err:
@@ -1055,7 +1098,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._request_resync()
             raise _error("change_not_sent")
         if not self.state.is_running:
-            return
+            return True
 
         now = time.monotonic()
         settings = self._settings_to_send(self.state.reported)
@@ -1083,6 +1126,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         )
         if not applied:
             _LOGGER.debug("The session ended while a setting was being sent")
+            return True
+        return setting not in self._unmet
 
     def _is_reduction(self, setting: str, value: str) -> bool:
         """True for a change that turns something down; those are always sent."""

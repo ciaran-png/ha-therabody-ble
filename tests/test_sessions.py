@@ -242,18 +242,144 @@ async def test_heat_then_mode_queued_together_agree_on_the_mode(
     assert client.preset_pos == 2 and client.heat_celsius == 0
 
 
+def _lag(client: FakeGogglesGattClient, polls: int) -> None:
+    """After the next upload, report the old heat for this many polls."""
+    left = polls
+    real = 0
+
+    def _on_write(data: bytes) -> None:
+        nonlocal left, real
+        if data[2] == UPLOAD:
+            real = data[10]
+        elif data[2] == STATUS and real != 37:
+            client.heat_celsius = 37 if left > 0 else real
+            left -= 1
+
+    client.on_write = _on_write
+
+
 async def test_report_that_lags_behind_a_change_does_not_bring_the_old_heat_back(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:
-    def _lag(data: bytes) -> None:
-        if data[2] == STATUS:
-            client.heat_celsius = 37
-
-    client.on_write = _lag
+    _lag(client, 4)
+    shown = []
+    goggles.async_add_listener(lambda: shown.append(goggles.state.shown("heat")))
     await goggles.async_set_heat("off")
-    assert goggles.state.shown("heat") == "off"
+    assert set(shown) == {"off"} and goggles.state.reported["heat"] == "off"
     await goggles.async_set_vibration("pulse")
-    assert client.frames(UPLOAD)[-1][10] == 0
+    assert [f[10] for f in client.frames(UPLOAD)] == [0, 0]
+
+
+@pytest.mark.parametrize(
+    ("setter", "value", "key", "before"),
+    [
+        ("async_set_heat", "off", "heat", "low"),
+        ("async_set_vibration", "pulse", "vibration", "wave"),
+    ],
+)
+async def test_change_that_the_mask_does_not_take_is_an_error(
+    goggles: Any,
+    client: FakeGogglesGattClient,
+    setter: str,
+    value: str,
+    key: str,
+    before: str,
+) -> None:
+    client.ignore_upload = True
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await getattr(goggles, setter)(value)
+    assert len(client.frames(UPLOAD)) == 1
+    # Shown as the mask reports it, and still the choice that goes out next.
+    assert goggles.state.shown(key) == before and goggles.state.is_running is True
+    client.ignore_upload = False
+    await goggles.async_start_session()
+    assert goggles.state.shown(key) == goggles.state.reported[key] == value
+
+
+async def test_mode_that_the_mask_does_not_take_is_an_error(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.ignore_start = True
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await goggles.async_set_mode("focus")
+    assert goggles.state.shown("mode") == "sleep"
+
+
+async def test_start_with_other_settings_than_chosen_is_an_error(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    await goggles.async_set_heat("off")
+    client.ignore_upload = True
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await goggles.async_start_session()
+    assert goggles.state.is_running is True and goggles.state.shown("heat") == "low"
+
+
+@pytest.mark.parametrize("command", ["start", "heat"])
+async def test_newer_change_does_not_wait_until_an_older_one_is_confirmed(
+    goggles: Any, client: FakeGogglesGattClient, command: str
+) -> None:
+    if command == "start":
+        await _idle(goggles, client)
+    client.ignore_upload = True
+    changes: list[asyncio.Task[None]] = []
+
+    def _change(data: bytes) -> None:
+        # The third poll after the upload: the settings are being compared by now.
+        polls = client.frames(UPLOAD, STATUS)[-3:]
+        if not changes and client.frames(UPLOAD) and all(f[2] == STATUS for f in polls):
+            client.ignore_upload = False
+            changes.append(asyncio.create_task(goggles.async_set_heat("off")))
+
+    client.on_write = _change
+    if command == "start":
+        await goggles.async_set_heat("high")
+        await goggles.async_start_session()
+    else:
+        await goggles.async_set_heat("high")
+    await asyncio.gather(*changes)
+    order = [f[2] for f in client.frames(UPLOAD, STATUS)]
+    assert [f[10] for f in client.frames(UPLOAD)] == [43, 0]
+    second = len(order) - 1 - order[::-1].index(UPLOAD)
+    # Those three, one that was already due, and the read before the newer change.
+    assert order[order.index(UPLOAD) + 1 : second] == [STATUS] * 5
+    assert client.heat_celsius == 0 and goggles.state.shown("heat") == "off"
+
+
+async def test_change_interrupted_by_another_setting_is_still_checked(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.ignore_upload = True
+    polls = 0
+    changes: list[asyncio.Task[None]] = []
+
+    def _change(data: bytes) -> None:
+        nonlocal polls
+        polls += data[2] == STATUS
+        if polls == 3 and not changes:
+            changes.append(asyncio.create_task(goggles.async_set_vibration("pulse")))
+
+    client.on_write = _change
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await goggles.async_set_heat("off")
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await changes[0]
+    # Every upload held the choices as they were when it was sent.
+    assert [(f[10], f[11]) for f in client.frames(UPLOAD)] == [(0, 255), (0, 254), (0, 254)]
+
+
+async def test_stop_does_not_wait_for_a_change_to_be_confirmed(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.ignore_upload = True
+    change = asyncio.create_task(goggles.async_set_heat("off"))
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    await goggles.async_stop_session()
+    await change
+    assert len(client.frames(STATUS)) <= 6
+    assert client.running is False and goggles.state.is_running is False
 
 
 # What each setter changes in a session that would otherwise be Sleep, Low, Wave, 15 min.
