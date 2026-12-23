@@ -247,6 +247,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._session_sent_mono: float | None = None
         self._session_deadline: float | None = None
         self._last_heart_rate_mono: float = 0.0
+        self._reported_heart_rate_on: bool | None = None
+        self._heart_rate_corrected = False
 
     async def async_start(self) -> None:
         """Restore persisted state and subscribe to Bluetooth advertisements."""
@@ -402,6 +404,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     return
                 self._unanswered_polls += 1
                 with contextlib.suppress(*_BLE_ERRORS):
+                    await self._async_match_heart_rate_sensor(client)
                     await self._async_write(client, build_poll_status_frame())
             return
 
@@ -558,11 +561,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.is_running = decoded.is_running
             self.state.last_known_running = decoded.is_running
 
+            self._reported_heart_rate_on = decoded.is_hr_enabled
             if decoded.is_running:
                 self._last_activity_mono = now_mono
                 self._note_running(decoded, now_mono)
             else:
                 self.state.heart_rate_bpm = None
+                self._heart_rate_corrected = False
                 self.state.reported.clear()
                 self._forget_session()
 
@@ -753,6 +758,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 if answered and self.state.firmware_version is None:
                     await self._async_write(client, build_poll_version_frame())
                     await asyncio.sleep(0.3)
+                if answered:
+                    await self._async_match_heart_rate_sensor(client)
             except _BLE_ERRORS as err:
                 await self._async_disconnect()
                 self._status_unread()
@@ -872,11 +879,12 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             for setting, choice in self._choices.items():
                 if settings[setting] == choice.value:
                     choice.trust_reports_at = sent_mono + _REPORT_LAG_SECONDS
-            if self.state.hr_sensor_enabled:
-                await asyncio.sleep(0.12)
-                self._check_wanted(generation)
-                with contextlib.suppress(*_BLE_ERRORS):
-                    await self._async_write(client, build_ppg_control_frame(True))
+            await asyncio.sleep(0.12)
+            self._check_wanted(generation)
+            with contextlib.suppress(*_BLE_ERRORS):
+                await self._async_write(
+                    client, build_ppg_control_frame(self.state.hr_sensor_enabled)
+                )
             # The mask may answer idle before it has begun, so ask a few times.
             for attempt in range(_CONFIRM_ATTEMPTS):
                 await asyncio.sleep(0.5 if attempt else 0.15)
@@ -1056,9 +1064,24 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             return HEAT_LEVELS.index(value) < HEAT_LEVELS.index(running)
         return value == "off"
 
+    async def _async_match_heart_rate_sensor(self, client: BleakClient) -> None:
+        """Send the switch once more if a running mask reports the sensor differently.
+
+        Covers a session started on the mask and a switch used while the link was down.
+        Once per session, so a mask that reports it another way is not written to forever.
+        """
+        if (
+            self.state.is_running
+            and not self._heart_rate_corrected
+            and self._reported_heart_rate_on is not self.state.hr_sensor_enabled
+        ):
+            self._heart_rate_corrected = True
+            await self._async_write(client, build_ppg_control_frame(self.state.hr_sensor_enabled))
+
     async def async_set_hr_enabled(self, enabled: bool) -> None:
         self._raise_if_unloaded()
         self.state.hr_sensor_enabled = enabled
+        self._heart_rate_corrected = False
         self._save_soon()
         self.async_set_updated_data(self.state)
         if not self.state.is_running:

@@ -15,6 +15,8 @@ from .conftest import FakeBluetooth, setup_goggles
 from .fake_goggles import (
     CONTROL,
     HEART_RATE,
+    HEART_RATE_OFF,
+    HEART_RATE_ON,
     KNOWN_FRAMES,
     STATUS,
     UPLOAD,
@@ -610,6 +612,53 @@ async def test_unload_during_a_connect_closes_the_new_link(
     assert await unload
     assert client.is_connected is False
     assert client.frames(UPLOAD, CONTROL) == []
+
+
+# --- Heart rate sensor -----------------------------------------------------------------
+
+
+async def test_start_with_the_switch_off_turns_the_sensor_off(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _idle(goggles, client)
+    await goggles.async_set_hr_enabled(False)
+    assert client.frames(HEART_RATE) == []
+    await goggles.async_start_session()
+    assert client.frames(HEART_RATE) == [HEART_RATE_OFF]
+
+
+async def test_switch_that_cannot_be_sent_is_an_error(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.fail_writes = {HEART_RATE: 1}
+    with pytest.raises(HomeAssistantError, match="heart rate sensor"):
+        await goggles.async_set_hr_enabled(False)
+
+
+async def test_switch_used_while_the_link_is_down_is_sent_after_the_reconnect(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    device, fake_bt.ble_device = fake_bt.ble_device, None
+    client.drop_link()
+    await settle(hass)
+    await goggles.async_set_hr_enabled(False)
+    assert client.frames(HEART_RATE) == []
+    fake_bt.ble_device = device
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert client.frames(HEART_RATE) == [HEART_RATE_OFF]
+
+
+async def test_sensor_mismatch_is_corrected_once_per_session(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    def _stuck(data: bytes) -> None:
+        client.heart_rate_byte = 1
+
+    client.on_write = _stuck
+    for _tick in range(4):
+        await goggles.async_refresh_telemetry(keep_open=True)
+        await goggles._async_tick(None)
+    assert client.frames(HEART_RATE) == [HEART_RATE_ON]
 
 
 # --- The closed list of frames ---------------------------------------------------------
