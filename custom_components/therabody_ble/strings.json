@@ -157,7 +157,7 @@
   },
   "exceptions": {
     "change_not_sent": {
-      "message": "The setting is saved for the next session, but it could not be sent to the goggles. If a treatment is running, it continues as it was."
+      "message": "The setting is saved, but it could not be sent to the goggles. If a treatment is running, it continues as it was. The setting goes out with the next change or start."
     },
     "change_session_over": {
       "message": "The setting is saved for the next session, but was not sent: the treatment has reached the set session duration. Press Start session to apply it with a fresh duration."

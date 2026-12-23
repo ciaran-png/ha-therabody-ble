@@ -22,13 +22,14 @@ Rules for a device that is worn over the eyes:
   fresh status report, read under the same lock, says that a treatment is running.
 - Stop outranks everything. It cancels whatever is queued before it or arrives while it
   runs, and it succeeds only on a report that the mask is idle.
+- What is sent is built from the latest choices at the moment it is sent. A choice that
+  the mask does not have yet outranks what the mask reports.
 - "Not running" always comes from a report. Without one the state is unknown.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
 import datetime as dt
 from datetime import timedelta
 import logging
@@ -109,20 +110,12 @@ _CONFIRM_ATTEMPTS = 3
 _REPORT_LAG_SECONDS = 10.0
 # Slack when deciding whether elapsed time belongs to the session started from here.
 _SAME_SESSION_SLACK_SECONDS = 30.0
+_SESSION_SETTINGS = ("mode", "heat", "vibration")
 _BLE_ERRORS = (BleakError, TimeoutError, OSError)
 
 
 class _Superseded(Exception):
     """Stop was pressed, or the integration is unloading, before this command was done."""
-
-
-@dataclass(slots=True, eq=False)
-class _Choice:
-    """A setting on its way to the mask."""
-
-    value: str
-    # Set once it was sent: when to believe the reports again, whatever they say.
-    trust_reports_at: float | None = None
 
 
 def _error(key: str, **placeholders: str) -> HomeAssistantError:
@@ -240,7 +233,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._failed_reads = 0
         self._unanswered_polls = 0
         self._last_drop_retry_mono: float | None = None
-        self._choices: dict[str, _Choice] = {}
+        # Settings chosen here that the mask does not have yet, as far as is known. None
+        # until the choice was sent, then the time from which the reports are shown again.
+        self._unmet: dict[str, float | None] = {}
+        # The newest change of each setting that is still waiting or being sent.
+        self._changes: dict[str, int] = {}
+        self._change_count = 0
+        self._starts_pending = 0
         self._last_mode: str | None = None
         self._session_sent_mono: float | None = None
         self._session_deadline: float | None = None
@@ -451,7 +450,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self.async_set_updated_data(self.state)
 
     def _drop_stale_values(self) -> None:
-        """Clear a heart rate that stopped coming in and choices that were never echoed."""
+        """Clear a heart rate that stopped coming in and stop showing choices never echoed."""
         now = time.monotonic()
         changed = False
         if (
@@ -460,16 +459,23 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         ):
             self.state.heart_rate_bpm = None
             changed = True
-        for setting, choice in list(self._choices.items()):
-            if choice.trust_reports_at is not None and now >= choice.trust_reports_at:
-                self._forget_choice(setting)
+        for setting, lag_ends in self._unmet.items():
+            if lag_ends is not None and now >= lag_ends and setting in self.state.pending:
+                del self.state.pending[setting]
                 changed = True
         if changed:
             self.async_set_updated_data(self.state)
 
-    def _forget_choice(self, setting: str) -> None:
-        self._choices.pop(setting, None)
+    def _settle(self, setting: str) -> None:
+        """The mask has this choice, or there is no session left that needs it."""
+        self._unmet.pop(setting, None)
         self.state.pending.pop(setting, None)
+
+    def _settle_after_session(self, now: float) -> None:
+        """An idle mask takes everything from the next start; only running changes stay."""
+        for setting, lag_ends in list(self._unmet.items()):
+            if setting not in self._changes and (lag_ends is None or now >= lag_ends):
+                self._settle(setting)
 
     def _request_resync(self) -> None:
         """Read the mask again soon. This only asks for status, it never starts anything."""
@@ -569,6 +575,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 self.state.heart_rate_bpm = None
                 self._heart_rate_corrected = False
                 self.state.reported.clear()
+                self._settle_after_session(now_mono)
                 self._forget_session()
 
             if self.state.last_hw_clicks is not None and decoded.button_clicks != self.state.last_hw_clicks:
@@ -588,11 +595,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.reported["mode"] = report.active_mode
         self.state.reported["heat"] = report.heat_level
         self.state.reported["vibration"] = report.vibration_mode
-        for setting, choice in list(self._choices.items()):
-            if choice.trust_reports_at is not None and (
-                self.state.reported.get(setting) == choice.value or now >= choice.trust_reports_at
-            ):
-                self._forget_choice(setting)
+        for setting, lag_ends in list(self._unmet.items()):
+            if lag_ends is None or setting == "duration":
+                continue
+            if self.state.reported.get(setting) == getattr(self.state, f"selected_{setting}"):
+                self._settle(setting)
+            elif now >= lag_ends:
+                self.state.pending.pop(setting, None)
         if (
             self._session_sent_mono is not None
             and report.elapsed_seconds
@@ -779,10 +788,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         """Upload mode/heat/vibration/duration and start; the only way to start an idle mask."""
         self._raise_if_unloaded()
         generation = self._generation
-        # Exactly what is on screen now, whatever is reported while this waits.
-        chosen = self._settings_chosen()
-        shown = self._settings_shown() if self.state.is_running else chosen
-        minutes = self.state.selected_duration
+        # Sent again for a running session, except for what is chosen while this waits.
+        on_screen = self._settings_shown() if self.state.is_running else {}
+        self._starts_pending += 1
         try:
             async with self._lock:
                 self._check_wanted(generation)
@@ -792,9 +800,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     raise _error("no_status")
                 if (fault := self.state.error) in START_BLOCKING_FAULTS:
                     raise _error("start_blocked_by_fault", fault=str(fault).replace("_", " "))
+                # From here to the upload nothing waits, so no choice can slip in between.
+                minutes = self.state.selected_duration
                 started = await self._async_send_session(
                     client,
-                    shown if self.state.is_running else chosen,
+                    self._settings_to_send(on_screen if self.state.is_running else {}),
                     minutes,
                     time.monotonic() + minutes * 60,
                     generation,
@@ -806,16 +816,20 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         except _Superseded:
             self._raise_if_unloaded()
             raise _error("start_cancelled") from None
-
-    def _settings_chosen(self) -> dict[str, str]:
-        return {
-            "mode": self.state.selected_mode,
-            "heat": self.state.selected_heat,
-            "vibration": self.state.selected_vibration,
-        }
+        finally:
+            self._starts_pending -= 1
 
     def _settings_shown(self) -> dict[str, str]:
-        return {setting: self.state.shown(setting) for setting in ("mode", "heat", "vibration")}
+        return {setting: self.state.shown(setting) for setting in _SESSION_SETTINGS}
+
+    def _settings_to_send(self, running: dict[str, str]) -> dict[str, str]:
+        """The latest choices, and what runs now for settings that were not chosen here."""
+        return {
+            setting: getattr(self.state, f"selected_{setting}")
+            if setting in self._unmet or setting not in running
+            else running[setting]
+            for setting in _SESSION_SETTINGS
+        }
 
     async def _async_read_for_command(
         self, client: BleakClient, generation: int, failed: str
@@ -876,9 +890,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._note_session(minutes, sent_mono, deadline)
             await self._async_write(client, build_preset_switch_frame(mode, True))
             self._last_activity_mono = sent_mono
-            for setting, choice in self._choices.items():
-                if settings[setting] == choice.value:
-                    choice.trust_reports_at = sent_mono + _REPORT_LAG_SECONDS
+            for setting, value in settings.items():
+                if value == getattr(self.state, f"selected_{setting}"):
+                    # The next reports can still carry the value from before.
+                    self._unmet[setting] = sent_mono + _REPORT_LAG_SECONDS
+                    self.state.pending[setting] = value
             await asyncio.sleep(0.12)
             self._check_wanted(generation)
             with contextlib.suppress(*_BLE_ERRORS):
@@ -897,6 +913,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             if outcome:
                 # Again, because an early idle report clears it.
                 self._note_session(minutes, sent_mono, deadline)
+                if minutes == self.state.selected_duration:
+                    self._unmet.pop("duration", None)
                 self._save_soon()
                 self.async_set_updated_data(self.state)
         except _BLE_ERRORS as err:
@@ -917,8 +935,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         """Stop the running treatment. Returns only once the mask has reported idle."""
         # First of all, before waiting for the lock: cancel everything on its way.
         self._generation += 1
-        for setting in list(self._choices):
-            self._forget_choice(setting)
+        self.state.pending.clear()
+        # Kept, because they are still the latest choices, but no longer on their way.
+        self._unmet = {s: None if t is None else 0.0 for s, t in self._unmet.items()}
         self._status_event.set()
         try:
             async with self._lock:
@@ -984,37 +1003,47 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         generation = self._generation
         setattr(self.state, f"selected_{setting}", value)
         self._save_soon()
-        if self.state.is_running is False or (
-            self.state.is_running is None
-            and not self.state.last_known_running
-            and bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
-            is None
+        if not self._starts_pending and (
+            self.state.is_running is False
+            or (
+                self.state.is_running is None
+                and not self.state.last_known_running
+                and bluetooth.async_ble_device_from_address(
+                    self.hass, self.address, connectable=True
+                )
+                is None
+            )
         ):
             # Idle, or never read and out of reach: a choice for the next session.
+            self._settle(setting)
             self.async_set_updated_data(self.state)
             return
 
-        choice: _Choice | None = None
+        self._change_count += 1
+        change = self._changes[setting] = self._change_count
+        self._unmet[setting] = None
         if isinstance(value, str):
-            choice = self._choices[setting] = _Choice(value)
             self.state.pending[setting] = value
         self.async_set_updated_data(self.state)
         try:
             async with self._lock:
                 self._check_wanted(generation)
-                await self._async_apply_change(setting, value, generation)
+                # Nothing to do if a later change replaced this one, or if the command
+                # before it has already taken it along.
+                if self._changes.get(setting) == change and setting in self._unmet:
+                    await self._async_apply_change(setting, generation)
         except _Superseded:
             self._raise_if_unloaded()
         finally:
-            if (
-                choice is not None
-                and self._choices.get(setting) is choice
-                and choice.trust_reports_at is None
-            ):
-                self._forget_choice(setting)
+            if self._changes.get(setting) == change:
+                del self._changes[setting]
+                if self.state.is_running is False:
+                    self._settle(setting)
+                elif self._unmet.get(setting) is None:
+                    self.state.pending.pop(setting, None)
             self.async_set_updated_data(self.state)
 
-    async def _async_apply_change(self, setting: str, value: str | int, generation: int) -> None:
+    async def _async_apply_change(self, setting: str, generation: int) -> None:
         """Send a changed setting to a running mask. Never starts an idle one."""
         try:
             client = await self._async_ensure_connected()
@@ -1029,13 +1058,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             return
 
         now = time.monotonic()
-        settings = self._settings_shown()
+        settings = self._settings_to_send(self.state.reported)
         if setting == "duration":
             minutes = self.state.selected_duration
             deadline = now + minutes * 60
         else:
-            if setting not in self._choices:
-                settings[setting] = str(value)
             # Whether a start resets the timer on the mask is not known, so only the
             # time that is left is sent: a change must not make a session longer.
             deadline = self._session_deadline or (

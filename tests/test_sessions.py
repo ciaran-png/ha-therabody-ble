@@ -256,6 +256,136 @@ async def test_report_that_lags_behind_a_change_does_not_bring_the_old_heat_back
     assert client.frames(UPLOAD)[-1][10] == 0
 
 
+# What each setter changes in a session that would otherwise be Sleep, Low, Wave, 15 min.
+CHANGED = [
+    ("async_set_mode", "focus", ("focus", "low", "wave", 15)),
+    ("async_set_heat", "off", ("sleep", "off", "wave", 15)),
+    ("async_set_vibration", "pulse", ("sleep", "low", "pulse", 15)),
+    ("async_set_duration", 1, ("sleep", "low", "wave", 1)),
+]
+
+
+@pytest.mark.parametrize(("setter", "value", "expected"), CHANGED)
+async def test_setting_changed_while_a_start_connects_is_the_one_that_starts(
+    goggles: Any,
+    client: FakeGogglesGattClient,
+    patched_connect: Any,
+    setter: str,
+    value: Any,
+    expected: tuple,
+) -> None:
+    await _idle(goggles, client)
+    await goggles._async_disconnect()
+    connect, gate = patched_connect.side_effect, asyncio.Event()
+
+    async def _slow(*args: Any, **kwargs: Any) -> Any:
+        await gate.wait()
+        return await connect(*args, **kwargs)
+
+    patched_connect.side_effect = _slow
+    start = asyncio.create_task(goggles.async_start_session())
+    await asyncio.sleep(0.01)
+    change = asyncio.create_task(getattr(goggles, setter)(value))
+    await asyncio.sleep(0.01)
+    gate.set()
+    await asyncio.gather(start, change)
+    # The first upload has it already, so the change does not need one of its own.
+    assert client.frames(UPLOAD, CONTROL) == [
+        upload_frame(*expected),
+        control_frame(expected[0], True),
+    ]
+
+
+@pytest.mark.parametrize("moment", [STATUS, UPLOAD, CONTROL, HEART_RATE])
+@pytest.mark.parametrize(("setter", "value", "expected"), CHANGED)
+async def test_setting_changed_before_a_start_is_confirmed_reaches_the_mask(
+    goggles: Any,
+    client: FakeGogglesGattClient,
+    setter: str,
+    value: Any,
+    expected: tuple,
+    moment: int,
+) -> None:
+    await _idle(goggles, client)
+    client.reply_delay = 0.005
+    changes: list[asyncio.Task[None]] = []
+
+    def _change(data: bytes) -> None:
+        if data[2] == moment and not changes:
+            changes.append(asyncio.create_task(getattr(goggles, setter)(value)))
+
+    client.on_write = _change
+    await goggles.async_start_session()
+    await asyncio.gather(*changes)
+    mode, heat, vibration, minutes = expected
+    # A change that is sent after the start carries the whole minutes that are left.
+    left = minutes if moment == STATUS or setter == "async_set_duration" else 14
+    assert client.frames(UPLOAD)[-1] == upload_frame(mode, heat, vibration, left)
+    assert len(client.frames(UPLOAD)) == (1 if moment == STATUS else 2)
+    assert starts(client)[-1] == control_frame(mode, True)
+    assert goggles.state.is_running is True
+
+
+async def test_a_replaced_heat_is_never_sent_after_the_newer_one(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.reply_delay = 0.005
+    vibration = asyncio.create_task(goggles.async_set_vibration("pulse"))
+    await asyncio.sleep(0.001)
+    high = asyncio.create_task(goggles.async_set_heat("high"))
+    await asyncio.sleep(0)
+    off = asyncio.create_task(goggles.async_set_heat("off"))
+    await asyncio.gather(vibration, high, off)
+    assert {f[10] for f in client.frames(UPLOAD)} == {0}
+    assert client.heat_celsius == 0 and client.motor == 254
+    assert goggles.state.shown("heat") == "off"
+
+
+async def test_a_heat_replaced_while_it_is_sent_gives_way_to_the_newer_one(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    changes: list[asyncio.Task[None]] = []
+
+    def _replace(data: bytes) -> None:
+        if data[2] == UPLOAD and not changes:
+            changes.append(asyncio.create_task(goggles.async_set_heat("off")))
+
+    client.on_write = _replace
+    await goggles.async_set_heat("high")
+    await asyncio.gather(*changes)
+    assert [f[10] for f in client.frames(UPLOAD)] == [43, 0]
+    assert client.heat_celsius == 0 and goggles.state.shown("heat") == "off"
+
+
+async def test_a_replaced_duration_is_not_sent(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    async with goggles._lock:
+        changes = [
+            asyncio.create_task(goggles.async_set_duration(minutes)) for minutes in (30, 20, 5)
+        ]
+        await asyncio.sleep(0)
+    await asyncio.gather(*changes)
+    assert [f[15] for f in client.frames(UPLOAD)] == [5]
+
+
+@pytest.mark.parametrize("then", ["start", "vibration"])
+async def test_a_heat_that_could_not_be_sent_goes_out_with_the_next_command(
+    goggles: Any, client: FakeGogglesGattClient, then: str
+) -> None:
+    client.silent = True
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_set_heat("off")
+    client.silent = False
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert goggles.state.shown("heat") == "low"  # What the mask really does.
+    if then == "start":
+        await goggles.async_start_session()
+    else:
+        await goggles.async_set_vibration("pulse")
+    assert [f[10] for f in client.frames(UPLOAD)] == [0]
+
+
 async def test_session_ending_between_upload_and_start_is_left_alone(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:
