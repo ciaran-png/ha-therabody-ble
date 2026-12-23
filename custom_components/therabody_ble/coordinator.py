@@ -1264,6 +1264,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
 
     async def async_set_hr_enabled(self, enabled: bool) -> None:
         self._raise_if_unloaded()
+        generation = self._generation
         self.state.hr_sensor_enabled = enabled
         self._heart_rate_corrected = False
         self._save_soon()
@@ -1271,6 +1272,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if not self.state.is_running:
             return
         async with self._lock:
+            self._raise_if_unloaded()
+            if generation != self._generation:
+                return  # Stop was pressed since. It turns the sensor off.
             client = self._client
             if client is None or not client.is_connected or not self.state.is_running:
                 return

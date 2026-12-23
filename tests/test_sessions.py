@@ -1508,6 +1508,59 @@ async def test_switch_used_while_the_link_is_down_is_sent_after_the_reconnect(
     assert client.frames(HEART_RATE) == [HEART_RATE_OFF]
 
 
+async def test_switch_used_before_a_stop_is_not_sent_after_it(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await goggles.async_set_hr_enabled(False)
+    client.writes.clear()
+    client.ignore_stop = True
+    async with goggles._lock:
+        switch = asyncio.create_task(goggles.async_set_hr_enabled(True))
+        await asyncio.sleep(0)
+        stop = asyncio.create_task(goggles.async_stop_session())
+        await asyncio.sleep(0)
+    await switch
+    with pytest.raises(HomeAssistantError, match="still report a running"):
+        await stop
+    await settle(hass)
+    await goggles._async_tick(None)
+    assert set(client.frames(HEART_RATE)) == {HEART_RATE_OFF}
+    assert goggles.state.hr_sensor_enabled is True  # For the next session.
+
+
+async def test_switch_waiting_when_the_integration_unloads_is_an_error(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    async with goggles._lock:
+        switch = asyncio.create_task(goggles.async_set_hr_enabled(False))
+        await asyncio.sleep(0)
+        unload = asyncio.create_task(
+            hass.config_entries.async_unload(goggles.config_entry.entry_id)
+        )
+        while not goggles._stopping:
+            await asyncio.sleep(0)
+    with pytest.raises(HomeAssistantError, match="shutting down"):
+        await switch
+    assert await unload
+    assert client.frames(HEART_RATE) == []
+
+
+async def test_switch_is_sent_after_a_reconnect_even_if_the_sensor_was_corrected_before(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    client.heart_rate_byte = 1
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert client.frames(HEART_RATE) == [HEART_RATE_ON]
+    device, fake_bt.ble_device = fake_bt.ble_device, None
+    client.drop_link()
+    await settle(hass)
+    await goggles.async_set_hr_enabled(False)
+    fake_bt.ble_device = device
+    for _read in range(2):
+        await goggles.async_refresh_telemetry(keep_open=True)
+    assert client.frames(HEART_RATE) == [HEART_RATE_ON, HEART_RATE_OFF]
+
+
 async def test_sensor_mismatch_is_corrected_once_per_session(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:
