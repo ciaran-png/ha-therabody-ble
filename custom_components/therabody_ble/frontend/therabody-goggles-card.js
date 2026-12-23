@@ -316,7 +316,8 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       this.attachShadow({ mode: "open" });
       this._config = {};
       this._hass = null;
-      this._busy = false;
+      this._busy = ""; // The start or refresh that is still running, if any.
+      this._stopping = false; // Kept apart: nothing else may ever block Stop.
       this._note = "";
       this._noteTimer = null;
       this._parts = {};
@@ -444,24 +445,32 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
 
     async _press(key, okMsg) {
       const eid = this._parts[key];
-      if (!this._hass || this._busy) return;
+      const stop = key === "stop";
+      if (!this._hass || (stop ? this._stopping : this._busy || this._stopping)) return;
       const stObj = eid ? this._hass.states[eid] : null;
       if (!stObj || stObj.state === "unavailable") {
-        this._setNote("SmartGoggles is not loaded in Home Assistant right now. Check it under Settings, Devices and services.");
+        this._setNote(
+          stop
+            ? "Stop is not available in Home Assistant right now. Press the power button on the goggles."
+            : "SmartGoggles is not loaded in Home Assistant right now. Check it under Settings, Devices and services."
+        );
         return;
       }
-      this._busy = true;
+      if (stop) this._stopping = true;
+      else this._busy = key;
       this._setNote("", 0);
       try {
         await this._hass.callService("button", "press", { entity_id: eid });
         if (okMsg) this._setNote(okMsg, 5000);
       } catch (err) {
-        this._setNote(
-          (err && err.message) ||
-            "Turn the goggles on with their power button, then try again."
-        );
+        const fallback = stop
+          ? "Could not confirm the stop. Press the power button on the goggles."
+          : "Turn the goggles on with their power button, then try again.";
+        // A stop that failed stays on screen until the next action.
+        this._setNote((err && err.message) || fallback, stop ? 0 : 12000);
       } finally {
-        this._busy = false;
+        if (stop) this._stopping = false;
+        else this._busy = "";
         this._render();
       }
     }
@@ -483,7 +492,11 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       const title = this._config.name || (dev && (dev.name_by_user || dev.name)) || "SmartGoggles";
       const st = (k) => (p[k] ? this._hass.states[p[k]] : null);
 
-      const running = st("running")?.state === "on";
+      const runState = st("running")?.state;
+      const running = runState === "on";
+      // Only "off" is a report from the mask that it is idle. Anything else may be running.
+      const unsure = !running && runState !== "off";
+      const lost = unsure && st("running")?.attributes?.last_known === "running";
       const inRange = st("in_range")?.state === "on";
       const charging = st("charging")?.state === "on";
       const batRaw = st("battery")?.state;
@@ -508,11 +521,19 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
       const modeTitle = (MODES.find((m) => m[0] === curMode) || [0, "Session"])[1];
 
       let statusHtml = "";
-      if (running) {
+      if (lost) {
+        statusHtml = `Lost contact, last known <span class="em">running</span>${seenAgo ? ` &middot; seen ${esc(seenAgo)}` : ""}`;
+      } else if (running) {
         const where = room ? ` in <span class="em">${esc(room)}</span>` : "";
-        statusHtml = `<span class="em">${esc(modeTitle)}</span> running${where} &middot; ${esc(fmtTime(elapsedRaw))} / ${durMin}:00`;
+        // The mask does not report a length, so there is a total only for sessions sent from here.
+        const total = Number(st("running").attributes?.session_minutes);
+        const totalTxt = Number.isFinite(total) && total > 0 ? ` / ${total}:00` : "";
+        const timeTxt = BAD.has(elapsedRaw) ? "" : ` &middot; ${esc(fmtTime(elapsedRaw))}${totalTxt}`;
+        statusHtml = `<span class="em">${esc(modeTitle)}</span> running${where}${timeTxt}`;
       } else if (charging) {
         statusHtml = `<span class="em">Charging</span>${room ? ` in <span class="em">${esc(room)}</span>` : ""}`;
+      } else if (inRange && unsure) {
+        statusHtml = "In range, treatment state unknown";
       } else if (inRange) {
         statusHtml = room ? `Awake and ready in <span class="em">${esc(room)}</span>` : "Awake and ready";
       } else {
@@ -583,10 +604,13 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
         </div>
       `;
 
-      const defaultSleepHint =
-        !inRange && !running && !this._note
-          ? "Turn the goggles on with their power button (or plug into USB-C) and Home Assistant connects automatically."
-          : this._note;
+      const defaultSleepHint = this._note
+        ? this._note
+        : lost
+          ? "A treatment may still be running. To stop it, press Stop or the power button on the goggles."
+          : !inRange && !running
+            ? "Turn the goggles on with their power button (or plug into USB-C) and Home Assistant connects automatically."
+            : "";
 
       this._paint(`
         <ha-card class="${cardCls}">
@@ -605,14 +629,19 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
           ${controlsHtml}
 
           <div class="actions">
-            <button class="cta ${inRange || running ? "primary" : ""}" data-act="start" data-fk="start" data-title="${esc(modeTitle)}" aria-busy="${this._busy}" ${this._busy || !usable("start") ? "disabled" : ""}>
+            <button class="cta ${inRange || running ? "primary" : ""}" data-act="start" data-fk="start" data-title="${esc(modeTitle)}" aria-busy="${!!this._busy}" ${this._busy || this._stopping || !usable("start") ? "disabled" : ""}>
               <ha-icon icon="${running ? "mdi:check" : "mdi:play"}"></ha-icon>
               <span>${this._busy ? "Connecting..." : running ? `Apply (${durMin} min)` : `Start ${modeTitle} (${durMin} min)`}</span>
             </button>
             ${
+              running || unsure || this._busy === "start" || this._stopping
+                ? `<button class="cta stop" data-act="stop" data-fk="stop" ${this._stopping ? "disabled" : ""}><ha-icon icon="mdi:stop"></ha-icon><span>${this._stopping ? "Stopping..." : "Stop"}</span></button>`
+                : ""
+            }
+            ${
               running
-                ? `<button class="cta stop" data-act="stop" data-fk="stop" ${this._busy || !usable("stop") ? "disabled" : ""}><ha-icon icon="mdi:stop"></ha-icon><span>Stop</span></button>`
-                : `<button class="cta" data-act="refresh" data-fk="refresh" style="flex:0 0 auto" aria-label="Sync status" ${this._busy || !usable("refresh") ? "disabled" : ""}><ha-icon icon="mdi:sync"></ha-icon></button>`
+                ? ""
+                : `<button class="cta" data-act="refresh" data-fk="refresh" style="flex:0 0 auto" aria-label="Sync status" ${this._busy || this._stopping || !usable("refresh") ? "disabled" : ""}><ha-icon icon="mdi:sync"></ha-icon></button>`
             }
           </div>
 
