@@ -89,6 +89,22 @@ async def test_setting_queued_before_a_stop_is_dropped_too(
     assert client.frames(UPLOAD) == [] and starts(client) == []
 
 
+async def test_anything_asked_for_during_a_refused_stop_is_dropped(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.ignore_stop = True
+    stop = asyncio.create_task(goggles.async_stop_session())
+    await asyncio.sleep(0.01)
+    change = asyncio.create_task(goggles.async_set_heat("high"))
+    start = asyncio.create_task(goggles.async_start_session())
+    with pytest.raises(HomeAssistantError, match="still report a running"):
+        await stop
+    await change
+    with pytest.raises(HomeAssistantError, match="cancelled"):
+        await start
+    assert client.frames(UPLOAD) == [] and starts(client) == []
+
+
 @pytest.mark.parametrize(("setter", "value"), SETTERS)
 async def test_setting_on_stale_running_state_does_not_start_an_idle_mask(
     goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any
