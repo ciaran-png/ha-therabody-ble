@@ -14,61 +14,11 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.therabody_ble.const import DOMAIN
 from custom_components.therabody_ble.diagnostics import async_get_config_entry_diagnostics
-from custom_components.therabody_ble.protocol import checksum8
 
 from .conftest import FakeBluetooth, GOGGLES_ADDRESS, make_service_info
+from .fake_goggles import FakeGogglesGattClient
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-class FakeGogglesGattClient:
-    """Scripted SmartGoggles peripheral for coordinator and entity tests."""
-
-    def __init__(self) -> None:
-        self.is_connected = True
-        self.writes: list[tuple[str, bytes, bool]] = []
-        self._notify_cb: Any = None
-        self.preset_pos = 3
-        self.ignore_stop = False
-        self.polls_until_stopped = 0
-        self._stop_pending = False
-
-    async def start_notify(self, _uuid: str, callback: Any) -> None:
-        self._notify_cb = callback
-
-    def _emit(self, cmd: int, payload: bytes) -> None:
-        if self._notify_cb:
-            body = bytes([cmd, len(payload)]) + payload
-            self._notify_cb(None, bytearray([0xBB, checksum8(body)]) + body)
-
-    async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
-        self.writes.append((uuid, bytes(data), response))
-        cmd = data[2]
-        if cmd == 0x01:
-            self._emit(0x01, b"\x01")
-        elif cmd == 0x02:
-            if data[6] == 0x01:
-                self.preset_pos = data[5]
-            elif not self.ignore_stop:
-                if self.polls_until_stopped:
-                    self._stop_pending = True
-                else:
-                    self.preset_pos = 0
-        elif cmd == 0x03:
-            if self._stop_pending:
-                self.polls_until_stopped -= 1
-                if self.polls_until_stopped <= 0:
-                    self.preset_pos = 0
-                    self._stop_pending = False
-            self._emit(
-                0x03,
-                bytes([88, 0, 0, 0x0F, 1, 37, 0, 45, 1, 3, self.preset_pos, 255, 255, 255, 255, 2]),
-            )
-        elif cmd == 0x20:
-            self._emit(0x20, bytes([0, 2, 0, 0, 0x13, 0x05]))
-
-    async def disconnect(self) -> None:
-        self.is_connected = False
 
 
 def test_audit_no_secrets_and_brand_assets() -> None:

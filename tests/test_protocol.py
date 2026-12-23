@@ -6,17 +6,20 @@ import pytest
 
 from custom_components.therabody_ble.const import (
     HEAT_HIGH,
+    HEAT_LEVELS,
     HEAT_LOW,
     HEAT_MEDIUM,
     HEAT_OFF,
     MODE_FOCUS,
     MODE_SLEEP,
     MODE_SMART_RELAX,
+    SESSION_MODES,
     VIB_HIGH,
     VIB_LOW,
     VIB_OFF,
     VIB_PULSE,
     VIB_WAVE,
+    VIBRATION_MODES,
 )
 from custom_components.therabody_ble.protocol import (
     HeartRateReport,
@@ -37,6 +40,8 @@ from custom_components.therabody_ble.protocol import (
     model_label_from_name,
     normalize_mac,
 )
+
+from .fake_goggles import KNOWN_FRAMES
 
 
 def _rx(cmd: int, payload: bytes) -> bytes:
@@ -204,3 +209,49 @@ def test_decode_ignores_fragments_and_short_frames() -> None:
     assert decode_notification(whole[:-3]) is None
     # Trailing bytes after a whole frame do not break the checksum.
     assert isinstance(decode_notification(whole + b"\x00\x00"), StatusReport)
+
+
+@pytest.mark.parametrize("minutes", [-5, 0, 1, 30, 31, 255, 1000])
+def test_uploaded_duration_never_leaves_1_to_30(minutes: int) -> None:
+    frame = build_preset_upload_frame(duration_minutes=minutes)
+    assert frame[15] == max(1, min(30, minutes))
+
+
+@pytest.mark.parametrize(
+    "bad", [{"mode": "turbo"}, {"heat_level": "max"}, {"vibration_mode": "shake"}]
+)
+def test_unknown_settings_are_refused(bad: dict[str, str]) -> None:
+    with pytest.raises(SmartGogglesProtocolError):
+        build_preset_upload_frame(**bad)
+    if "mode" in bad:
+        with pytest.raises(SmartGogglesProtocolError):
+            build_preset_switch_frame(bad["mode"], True)
+
+
+def test_heat_byte_is_only_ever_a_listed_level() -> None:
+    seen = {
+        build_preset_upload_frame(mode=mode, heat_level=heat, vibration_mode=vib)[10]
+        for mode in SESSION_MODES
+        for heat in HEAT_LEVELS
+        for vib in VIBRATION_MODES
+    }
+    assert seen == {0, 37, 40, 43}
+
+
+def test_builders_match_the_closed_frame_list() -> None:
+    built = {
+        build_unlock_frame(),
+        build_poll_status_frame(),
+        build_poll_version_frame(),
+        build_ppg_control_frame(True),
+        build_ppg_control_frame(False),
+    }
+    built |= {build_preset_switch_frame(m, on) for m in SESSION_MODES for on in (True, False)}
+    built |= {
+        build_preset_upload_frame(m, heat, vib, minutes)
+        for m in SESSION_MODES
+        for heat in HEAT_LEVELS
+        for vib in VIBRATION_MODES
+        for minutes in range(1, 31)
+    }
+    assert built == KNOWN_FRAMES

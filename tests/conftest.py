@@ -1,6 +1,7 @@
 """Real Home Assistant core for tests, with all Bluetooth faked."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Generator
 import importlib.util
 import os
@@ -54,6 +55,8 @@ from homeassistant.components import bluetooth  # noqa: E402
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 
+from .fake_goggles import FakeGogglesGattClient  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 GOGGLES_ADDRESS = "AA:BB:CC:11:22:33"
 
@@ -63,15 +66,17 @@ def make_service_info(
     address: str = GOGGLES_ADDRESS,
     rssi: int = -52,
     connectable: bool = True,
+    service_data: dict[str, bytes] | None = None,
+    source: str = "AA:BB:CC:00:00:01",
 ) -> BluetoothServiceInfoBleak:
     return BluetoothServiceInfoBleak(
         name=name,
         address=address,
         rssi=rssi,
         manufacturer_data={},
-        service_data={},
+        service_data=service_data or {},
         service_uuids=["0000ffe0-0000-1000-8000-00805f9b34fb"],
-        source="AA:BB:CC:00:00:01",
+        source=source,
         device=BLEDevice(address, name, {}),
         advertisement=None,  # type: ignore[arg-type]
         connectable=connectable,
@@ -88,6 +93,18 @@ class FakeBluetooth:
         self.connectable_scanners = 1
         self.heard: list[BluetoothServiceInfoBleak] = []
         self.ble_device: BLEDevice | None = BLEDevice(GOGGLES_ADDRESS, "SmartGoggles(2nd Gen)", {})
+        self.callbacks: list[Any] = []
+
+    def register_callback(self, _hass: HomeAssistant, callback: Any, *_args: Any) -> Any:
+        self.callbacks.append(callback)
+        return lambda: self.callbacks.remove(callback)
+
+    def advertise(self, info: BluetoothServiceInfoBleak | None = None) -> None:
+        """Deliver one advertisement to everything that registered for them."""
+        info = info or make_service_info()
+        self.heard[:] = [i for i in self.heard if i.address != info.address] + [info]
+        for callback in list(self.callbacks):
+            callback(info, bluetooth.BluetoothChange.ADVERTISEMENT)
 
     def scanner_count(self, _hass: HomeAssistant, connectable: bool = True) -> int:
         return self.connectable_scanners if connectable else self.scanners
@@ -118,7 +135,7 @@ def fake_bt() -> Generator[FakeBluetooth]:
         patch.object(bluetooth, "async_scanner_count", fb.scanner_count),
         patch.object(bluetooth, "async_discovered_service_info", fb.discovered),
         patch.object(bluetooth, "async_last_service_info", fb.last_info),
-        patch.object(bluetooth, "async_register_callback", MagicMock(return_value=lambda: None)),
+        patch.object(bluetooth, "async_register_callback", fb.register_callback),
         patch.object(bluetooth, "async_ble_device_from_address", fb.ble_from_addr),
         patch.object(bluetooth, "async_scanner_by_source", MagicMock(return_value=None), create=True),
         patch("homeassistant.components.bluetooth.api._get_manager", _no_manager),
@@ -159,3 +176,54 @@ def no_deprecation_reports(caplog: pytest.LogCaptureFixture) -> Generator[None]:
         and "deprecated" in record.getMessage().lower()
     ]
     assert hits == []
+
+
+@pytest.fixture(autouse=True)
+def only_known_frames() -> Generator[None]:
+    """No test may make the integration write anything 0.1.0 could not write."""
+    FakeGogglesGattClient.rejected.clear()
+    yield
+    assert FakeGogglesGattClient.rejected == []
+
+
+@pytest.fixture
+def client() -> FakeGogglesGattClient:
+    return FakeGogglesGattClient()
+
+
+@pytest.fixture
+def patched_connect(client: FakeGogglesGattClient) -> Generator[Any]:
+    async def _fake_establish(
+        *_args: Any, disconnected_callback: Any = None, **_kwargs: Any
+    ) -> FakeGogglesGattClient:
+        client.is_connected = True
+        client.connects += 1
+        client._disconnected_cb = disconnected_callback
+        return client
+
+    with patch(
+        "custom_components.therabody_ble.coordinator.establish_connection",
+        side_effect=_fake_establish,
+    ) as mock:
+        yield mock
+
+
+@pytest.fixture
+def fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the coordinator's own waits fifty times faster, in the same order."""
+    real_sleep = asyncio.sleep
+    base = "custom_components.therabody_ble.coordinator."
+    monkeypatch.setattr(base + "asyncio.sleep", lambda delay, *a: real_sleep(delay / 50, *a))
+    for name in ("HANDSHAKE_WAIT_SECONDS", "UNLOCK_REPLY_SECONDS", "STATUS_REPLY_SECONDS"):
+        monkeypatch.setattr(base + name, 0.05, raising=False)
+
+
+async def setup_goggles(hass: HomeAssistant, fake_bt: FakeBluetooth) -> Any:
+    """Add the mask through Bluetooth discovery and return its config entry."""
+    info = make_service_info()
+    fake_bt.heard.append(info)
+    flow = hass.config_entries.flow
+    res = await flow.async_init("therabody_ble", context={"source": "bluetooth"}, data=info)
+    res = await flow.async_configure(res["flow_id"], user_input={})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return res["result"]

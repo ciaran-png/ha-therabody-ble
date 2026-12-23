@@ -15,8 +15,8 @@ from custom_components.therabody_ble.const import DOMAIN
 from custom_components.therabody_ble.frontend import CARD_TYPE
 
 from .conftest import FakeBluetooth, make_service_info
+from .fake_goggles import FakeGogglesGattClient
 from .test_card_setup import _FakeDashboard, _FakeLovelace
-from .test_repository_hygiene import FakeGogglesGattClient
 
 ROOT = Path(__file__).resolve().parent.parent
 OTHER = {"type": "markdown", "content": "keep me"}
