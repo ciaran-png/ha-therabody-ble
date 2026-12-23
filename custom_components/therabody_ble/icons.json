@@ -1,11 +1,11 @@
 {
   "entity": {
     "binary_sensor": {
-      "charging": {
-        "default": "mdi:battery-charging"
-      },
       "in_bluetooth_range": {
-        "default": "mdi:bluetooth-connect"
+        "default": "mdi:bluetooth-connect",
+        "state": {
+          "off": "mdi:bluetooth-off"
+        }
       },
       "treatment_running": {
         "default": "mdi:meditation"
@@ -39,9 +39,6 @@
       }
     },
     "sensor": {
-      "battery": {
-        "default": "mdi:battery"
-      },
       "button_press_count": {
         "default": "mdi:gesture-tap-button"
       },
@@ -52,7 +49,10 @@
         "default": "mdi:timer-sand"
       },
       "error": {
-        "default": "mdi:check-circle-outline"
+        "default": "mdi:alert-circle-outline",
+        "state": {
+          "none": "mdi:check-circle-outline"
+        }
       },
       "heart_rate": {
         "default": "mdi:heart-pulse"
@@ -65,9 +65,6 @@
       },
       "nearest_scanner": {
         "default": "mdi:bluetooth-audio"
-      },
-      "signal_strength": {
-        "default": "mdi:wifi-strength-3"
       }
     },
     "switch": {

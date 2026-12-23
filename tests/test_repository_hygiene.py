@@ -98,3 +98,13 @@ async def test_no_bluetooth_aborts_cleanly(
     )
     assert res["type"] is FlowResultType.ABORT
     assert res["reason"] == "no_bluetooth"
+
+
+def test_icons_follow_the_state() -> None:
+    icons = json.loads((ROOT / "custom_components/therabody_ble/icons.json").read_text())["entity"]
+    # These device classes bring icons that follow the value; a fixed one would hide them.
+    assert "charging" not in icons["binary_sensor"]
+    assert not {"battery", "signal_strength"} & set(icons["sensor"])
+    error = icons["sensor"]["error"]
+    assert "alert" in error["default"] and "check" in error["state"]["none"]
+    assert "off" in icons["binary_sensor"]["in_bluetooth_range"]["state"]
