@@ -37,7 +37,7 @@ You also need:
 The mask is worn over the eyes. Follow the manufacturer's manual and its warnings, and start a treatment only when the person wearing it is ready.
 
 - **What Home Assistant can command.** Heat (off, 37, 40 or 43 °C), vibration, the compression pattern of the chosen mode, the session length (1 to 30 minutes), the heart rate sensor, and start and stop. Anyone who can use your dashboard, and any automation, can do the same.
-- **Settings changed during a treatment are sent to the mask at once.** There is no need to press Start or Apply. Changing a setting while no treatment runs only saves it: only **Start session** starts one.
+- **Settings changed during a treatment are normally sent to the mask at once,** without pressing Start or Apply. Some are only saved, with an error, for example a higher heat in a treatment that was started on the mask. See [During a treatment](#during-a-treatment). Changing a setting while no treatment runs only saves it: only **Start session** starts one.
 - **Use the power button on the mask as the fallback.** Press it whenever Home Assistant shows an error or cannot reach the mask, and check that the mask has stopped.
 - **The state can be unknown.** If contact is lost during a treatment, Home Assistant shows unknown. Unknown does not mean stopped. A mask that was idle when it was last read stays "not running", even if a treatment was started on the mask since.
 - **Home Assistant has no cut-off of its own.** It sends the session length to the mask and leaves the timing to it. Restarting Home Assistant, or reloading, disabling or removing the integration, does not send a stop. Press **Stop session** or the power button first.
@@ -84,9 +84,9 @@ Copy `custom_components/therabody_ble` into your Home Assistant `config/custom_c
 
 | Platform | Name | What it does |
 |---|---|---|
-| Select | Mode | SmartRelax, Focus or Sleep. Sent at once while a treatment runs |
-| Select | Heat | Off, Low, Medium or High. Sent at once while a treatment runs |
-| Select | Vibration | Off, Low, High, Wave or Pulse. Sent at once while a treatment runs |
+| Select | Mode | SmartRelax, Focus or Sleep. Sent while a treatment runs, within the limits [below](#during-a-treatment) |
+| Select | Heat | Off, Low, Medium or High. Sent while a treatment runs, within the limits [below](#during-a-treatment) |
+| Select | Vibration | Off, Low, High, Wave or Pulse. Sent while a treatment runs, within the limits [below](#during-a-treatment) |
 | Number | Session duration | 1 to 30 minutes. Changing it while a treatment runs sends that full duration to the mask |
 | Button | Start session | Starts a treatment with the selected mode, heat, vibration and duration. While one runs, sends the settings on screen again with the full duration, and with them any choice the mask has not taken yet |
 | Button | Stop session | Stops the treatment. Succeeds only when the mask reports that it is idle, otherwise it is an error |
@@ -110,12 +110,12 @@ Entity ids end in the entity's name and, unless you rename the device, contain t
 
 ### During a treatment
 
-- **A changed setting is checked first.** Home Assistant reads the mask's status and sends the change only if a treatment is running. If the mask is idle, the change is saved for the next start. If the mask does not answer, the change is saved and you get an error. A saved change goes out with your next change or start.
+- **A changed setting is checked first.** Home Assistant reads the mask's status and sends the change only if a treatment is running. If the mask is idle, the change is saved for the next start. If the mask does not answer, the change is saved and you get an error. A saved change goes out with your next change or start, with one exception for a choice that would turn something up, described below.
 - **It is checked afterwards too.** If the mask still reports another mode, heat or vibration after about 10 seconds, you get an error and the select shows what the mask reports.
 - **The latest choice counts.** A setting changed while a start is connecting, or while another change is being sent, is still sent. A choice you have replaced is not sent any more.
-- **A changed mode, heat or vibration is sent with the whole minutes that are left.** With less than a minute left it is not sent and you get an error. The exception is turning something down (a lower heat, or vibration off): that is still sent, with one minute, the shortest time the mask can be given. This is the only case in which a changed mode, heat or vibration can add time, and it is less than a minute each time.
+- **A changed mode, heat or vibration is sent with the whole minutes that are left.** With less than a minute left it is not sent and you get an error. The exception is turning something down (a lower heat, or vibration off): that is still sent, with one minute, the shortest time the mask can be given. A saved choice that would turn something up is not sent along with it. Turning something down this way is the only case in which a changed mode, heat or vibration can add time, and it is less than a minute each time.
 - **Treatments started on the mask** show their own mode, heat and vibration while they run. Afterwards the selects return to your own choices, and **Start session** uses those. The mask does not report a session length, so Home Assistant does not know how much time is left. It therefore sends only a lower heat or vibration off, with one minute, so the treatment may end soon after. Any other mode, heat or vibration is saved with an error. To use it, press **Start session** (**Apply** on the card) or change **Session duration**, which both send a full duration. The same goes for a treatment that was running when Home Assistant restarted.
-- **Stop comes first.** It is sent up to three times, and it cancels a start or a setting change that is still on its way.
+- **Stop comes first.** It is sent up to three times, and it cancels a start, a setting change or a heart rate sensor change that is still on its way.
 - **After a stop that was not confirmed,** a changed setting is saved with an error and not sent, because sending it could start the treatment again. This ends when the mask reports that it is idle or you press **Start session**.
 - **Start is refused** while the mask reports a heater or battery fault, and when the mask does not answer.
 
@@ -201,7 +201,7 @@ automation:
 - **Not discovered.** Close the Therabody app on every phone that uses the mask, turn the mask on with its power button, and move it closer to an adapter or a proxy that allows active connections. Then choose **Add integration**, which listens for 45 seconds.
 - **Out of range most of the time.** That is normal. The goggles only use Bluetooth while they are powered on. Turned off, they send nothing, so Home Assistant cannot see them until you press the power button.
 - **Proxies.** An ESPHome Bluetooth proxy needs active connections turned on (`bluetooth_proxy:` with `active: true`). A proxy that only listens can show the mask but cannot control it.
-- **Cannot connect.** The mask may be off, out of range, heard only by a proxy that cannot connect, or connected to a phone. Move it closer to an adapter or proxy and close the Therabody app. If a treatment is running, stop it with the power button on the mask.
+- **Cannot connect.** The mask may be off, out of range, heard only by a proxy that cannot connect, or connected to a phone. Move it closer to an adapter or proxy and close the Therabody app. If a treatment is running, press the power button on the mask and check that it has stopped.
 - **Short connections.** Home Assistant connects when the mask turns on, and again about every 5 minutes while it stays on, and lets go after about 45 seconds of no use. A treatment started on the mask between two connections can therefore take up to about 5 minutes to show. During a treatment or while charging, Home Assistant stays connected, so no phone can connect. To free the mask then, disable the integration under **Settings > Devices and services**. This does not stop a treatment.
 - **Filing an issue.** Open the integration, choose the three-dot menu and **Download diagnostics**, and attach the file. Hardware addresses, receiver and room names and heart rate are removed from it. For connection problems, also turn on debug logging and attach the log:
 
