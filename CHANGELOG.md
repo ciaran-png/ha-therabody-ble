@@ -14,6 +14,7 @@ These changes were tested with a simulated mask, not yet on hardware.
 - The heart rate sensor on the mask follows its switch, off included.
 - Card: Stop always works, also while a start is connecting. The session length is shown only for sessions started from Home Assistant.
 - Diagnostics no longer contain the hardware address of a mask that was added before its name was received.
+- README: a safety section, what each state means, and corrected setup, entity and card notes. The protocol notes now mark what is verified, inferred or not recorded.
 - Nearest receiver and its room always belong together. Icons for charging, range and faults follow the state. Error messages can be translated.
 
 ## 0.1.0, 2026-12-22
