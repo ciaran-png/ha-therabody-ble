@@ -244,6 +244,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         # The newest change of each setting that is still waiting or being sent.
         self._changes: dict[str, int] = {}
         self._change_count = 0
+        # The number of the newest change of each setting, kept once it is done.
+        self._chosen_at: dict[str, int] = {}
         self._starts_pending = 0
         # The mask may still be stopping, so a changed setting must not start it again.
         self._stop_unconfirmed = False
@@ -804,6 +806,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         generation = self._generation
         # Sent again for a running session, except for what is chosen while this waits.
         on_screen = self._settings_shown() if self.state.is_running else {}
+        pressed_at = self._change_count
         self._starts_pending += 1
         try:
             async with self._lock:
@@ -815,10 +818,16 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 if (fault := self.state.error) in START_BLOCKING_FAULTS:
                     raise _error("start_blocked_by_fault", fault=str(fault).replace("_", " "))
                 # From here to the upload nothing waits, so no choice can slip in between.
+                # One that another command has already delivered counts as well.
+                running = {
+                    setting: value
+                    for setting, value in on_screen.items()
+                    if self.state.is_running and self._chosen_at.get(setting, 0) <= pressed_at
+                }
                 minutes = self.state.selected_duration
                 started = await self._async_send_session(
                     client,
-                    self._settings_to_send(on_screen if self.state.is_running else {}),
+                    self._settings_to_send(running),
                     minutes,
                     time.monotonic() + minutes * 60,
                     generation,
@@ -834,7 +843,12 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._starts_pending -= 1
 
     def _settings_shown(self) -> dict[str, str]:
-        return {setting: self.state.shown(setting) for setting in _SESSION_SETTINGS}
+        """What is on screen, without choices that the mask does not have yet."""
+        return {
+            setting: self.state.shown(setting)
+            for setting in _SESSION_SETTINGS
+            if setting not in self._unmet
+        }
 
     def _settings_to_send(self, running: dict[str, str]) -> dict[str, str]:
         """The latest choices, and what runs now for settings that were not chosen here."""
@@ -1078,7 +1092,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             return
 
         self._change_count += 1
-        change = self._changes[setting] = self._change_count
+        change = self._changes[setting] = self._chosen_at[setting] = self._change_count
         self._unmet[setting] = None
         if isinstance(value, str):
             self.state.pending[setting] = value

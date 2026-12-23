@@ -686,6 +686,90 @@ async def test_a_heat_that_could_not_be_sent_goes_out_with_the_next_command(
     assert [f[10] for f in client.frames(UPLOAD)] == [0]
 
 
+async def _run_at_high(goggles: Any, client: FakeGogglesGattClient) -> None:
+    await goggles.async_set_heat("high")
+    assert client.heat_celsius == 43
+    client.writes.clear()
+
+
+@pytest.mark.parametrize("link", ["open", "reconnecting"])
+@pytest.mark.parametrize("first", ["vibration", "mode", "start"])
+async def test_start_does_not_bring_back_a_heat_replaced_while_it_waited(
+    goggles: Any, client: FakeGogglesGattClient, first: str, link: str
+) -> None:
+    """The command ahead of Start delivers heat off, so Start must not send what it saw."""
+    await _run_at_high(goggles, client)
+    client.reply_delay = 0.004
+    if link == "reconnecting":
+        goggles._last_drop_retry_mono = time.monotonic()  # No background read in between.
+        client.drop_link()
+    ahead = {
+        "vibration": lambda: goggles.async_set_vibration("pulse"),
+        "mode": lambda: goggles.async_set_mode("focus"),
+        "start": goggles.async_start_session,
+    }[first]
+    commands = []
+    for command in (
+        ahead,
+        goggles.async_start_session,
+        lambda: goggles.async_set_heat("off"),
+    ):
+        commands.append(asyncio.create_task(command()))
+        await asyncio.sleep(0)
+    await asyncio.gather(*commands)
+    assert {f[10] for f in client.frames(UPLOAD)} == {0}
+    assert client.heat_celsius == 0 and goggles.state.shown("heat") == "off"
+
+
+@pytest.mark.parametrize(
+    ("setter", "old", "new", "byte", "sent"),
+    [
+        ("async_set_mode", "focus", "smart_relax", 4, 129),
+        ("async_set_vibration", "pulse", "off", 11, 0),
+    ],
+)
+async def test_start_does_not_bring_back_a_mode_or_vibration_replaced_while_it_waited(
+    goggles: Any,
+    client: FakeGogglesGattClient,
+    setter: str,
+    old: str,
+    new: str,
+    byte: int,
+    sent: int,
+) -> None:
+    await getattr(goggles, setter)(old)
+    client.writes.clear()
+    client.reply_delay = 0.004
+    commands = []
+    for command in (
+        lambda: goggles.async_set_heat("off"),
+        goggles.async_start_session,
+        lambda: getattr(goggles, setter)(new),
+    ):
+        commands.append(asyncio.create_task(command()))
+        await asyncio.sleep(0)
+    await asyncio.gather(*commands)
+    assert {f[byte] for f in client.frames(UPLOAD)} == {sent}
+
+
+async def test_start_does_not_undo_a_choice_that_went_out_with_the_change_before_it(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _run_at_high(goggles, client)
+    client.silent = True
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_set_heat("low")
+    client.silent = False
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert goggles.state.shown("heat") == "high"  # What the mask really does.
+    client.reply_delay = 0.004
+    vibration = asyncio.create_task(goggles.async_set_vibration("pulse"))
+    await asyncio.sleep(0)
+    await asyncio.gather(vibration, goggles.async_start_session())
+    assert [f[10] for f in client.frames(UPLOAD)] == [37, 37]
+    assert client.heat_celsius == 37
+
+
 async def test_session_ending_between_upload_and_start_is_left_alone(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:
