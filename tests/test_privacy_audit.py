@@ -488,6 +488,15 @@ class SixByteRunTest(unittest.TestCase):
             "byte list": "0x" + spaced(OTHER_ADDRESS, ", 0x"),
             "escapes": "\\x" + spaced(OTHER_ADDRESS, "\\x"),
             "dotted": ".".join((OTHER_ADDRESS[:4], OTHER_ADDRESS[4:8], OTHER_ADDRESS[8:])),
+            "URL": "https://example.com/?mask=" + spaced(OTHER_ADDRESS, "%3A"),
+            "URL, lower case": spaced(OTHER_ADDRESS, "%3a"),
+            "URL, digits only": spaced("102132435465", "%3A"),
+            "semicolons": spaced(OTHER_ADDRESS, ";"),
+            "pipes": spaced(OTHER_ADDRESS, "|"),
+            "table": "| " + spaced(OTHER_ADDRESS, " | ") + " |",
+            "quoted bytes": '["' + spaced(OTHER_ADDRESS, '", "') + '"]',
+            "quoted literals": "['0x" + spaced(OTHER_ADDRESS, "', '0x") + "']",
+            "quoted bytes in a row": "'" + spaced(OTHER_ADDRESS, "' '") + "'",
         }
         for name, text in notations.items():
             with self.subTest(notation=name):
@@ -503,6 +512,10 @@ class SixByteRunTest(unittest.TestCase):
             "aa 05 03 01 01",
             "aa d0 01 07 47 6f 67 67 6c 65 73",
             "20261222183000 or 202612221830 or 26, 12, 21, 20, 30, 15",
+            "26;12;21;20;30;15 or | 26 | 12 | 21 | 20 | 30 | 15 |",
+            '["10", "20", "30", "40", "50", "60"]',
+            "at 12%3A30%3A00",
+            '["aa", "bb", "cc", "00", "11", "22"] ' + spaced(PLACEHOLDER_ADDRESS, "%3A"),
         ]
         for line in lines:
             with self.subTest(line=line[:24]):
@@ -523,6 +536,9 @@ class RepositoryPatternTest(unittest.TestCase):
         cases = [
             ("Serial number", "serial_number: " + PRIVATE_SERIAL.upper()),
             ("Serial number", '"serial": "' + PRIVATE_SERIAL + '"'),
+            ("Serial number", "S/N: " + PRIVATE_SERIAL.upper()),
+            ("Serial number", "label s/n " + PRIVATE_SERIAL),
+            ("Serial number", "S/N=" + "123456789"),
             ("Link-local IPv6", "from fe80:" + ":1c2d:3e4f"),
             ("Manufacturer data", '"manufacturer_' + 'data": {"23130": "5c5d5e5f"}'),
             ("Co-author trailer", "Co-Authored" + "-By: A Person"),
@@ -534,7 +550,13 @@ class RepositoryPatternTest(unittest.TestCase):
 
     def test_code_about_them_passes(self) -> None:
         """Naming a field or an empty value is not a finding."""
-        for line in ("serialx==1.15.1", "serial_number: str | None", "manufacturer_data={},"):
+        for line in (
+            "serialx==1.15.1",
+            "serial_number: str | None",
+            "S/N: see the label",
+            "an s/n ratio of 12.5",
+            "manufacturer_data={},",
+        ):
             with self.subTest(line=line):
                 assert audit.scan_text(line) == [], labels(audit.scan_text(line))
 

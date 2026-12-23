@@ -20,9 +20,10 @@ Exits with status 1 if any file in the repository:
    set, a 32-hex-digit value that is not allow-listed, a UUID that UUID_CHECK
    does not accept, a hex payload listed in PAYLOAD_ADDRESS_RULES whose
    embedded address is not a placeholder, or a match for EXTRA_TEXT_PATTERNS.
-   A run of exactly six hex bytes counts as a hardware address in every other
-   notation too: bare, or with spaces, commas, underscores, dots or 0x between
-   the bytes. ALLOWED_SIX_BYTES holds the exceptions.
+   A run of exactly six hex bytes counts as a hardware address in these other
+   notations too: bare, or with spaces, commas, semicolons, pipes, underscores,
+   dots, %3A or 0x between the bytes, or with quotes around each byte.
+   ALLOWED_SIX_BYTES holds the exceptions.
 5. Contains a value from the private-values file. A value made of hex bytes is
    found in colon, hyphen, bare, spaced and byte-reversed form, any other value
    as written, one of four or five characters only as a whole word and only in
@@ -31,6 +32,18 @@ Exits with status 1 if any file in the repository:
 
 With --history the same checks also run on every version of every file in the
 git history and on the commit messages and identities.
+
+Limits. Without --private-values these are not found: an address as decimal
+numbers, split over two lines, in a longer hex string that no rule in
+PAYLOAD_ADDRESS_RULES describes, or with separators not named above; six bytes
+that hold no letter a to f and are not joined by colons, hyphens, %3A or byte
+prefixes, because they look like numbers; a serial number without a "serial" or
+"S/N" label in front of it, or under a label such as "sn"; a serial number of
+fewer than six characters or without a digit; names of people, networks and
+places. With --private-values, hex values are found with any separator and split
+over two lines, but not as decimal numbers, and other values only as they are
+written in the file. Nothing reads the text that a picture shows, so look at
+every image yourself.
 
 Private values (addresses, serial numbers, host and network names) are never
 stored in this script, not even hashed. Keep them in a file outside the
@@ -112,7 +125,8 @@ EXTRA_TEXT_PATTERNS: list[tuple[str, str]] = [
     ("Link-local IPv6 address", r"(?i)\bfe80:[0-9a-f:]{2,}"),
     (
         "Serial number",
-        r"(?i)serial(?:[ _-]?(?:number|no|nr))?\.?[\"']?\s*[:=]\s*[\"']?"
+        r"(?i)(?:serial(?:[ _-]?(?:number|no|nr))?\.?[\"']?\s*[:=]"
+        r"|(?<![a-z0-9/])s/n\.?[\"']?\s*[:=#]?)\s*[\"']?"
         r"(?=[a-z-]*\d)[a-z0-9-]{6,}",
     ),
     # Home Assistant splits the address over the company ID and the data.
@@ -236,7 +250,8 @@ _NOT_HEX_RE = re.compile(r"[^0-9a-f]")
 # A run of hex bytes in the notations that ADDRESS_RE does not cover.
 _LOOSE_RUN_RE = re.compile(
     r"(?<![0-9a-z])(?:0x|\\x)?[0-9a-f]{2}"
-    r"(?:(?:[ \t]*,[ \t]*|[ \t]+|[_.])?(?:0x|\\x)?[0-9a-f]{2})+(?![0-9a-z])",
+    r"(?:(?:[ \t]*[,;|][ \t]*|[ \t]+|[_.]|%3a|[\"'][ \t]*[,;|:]?[ \t]*[\"'])?"
+    r"(?:0x|\\x)?[0-9a-f]{2})+(?![0-9a-z])",
     re.IGNORECASE,
 )
 # Everything that can stand between the bytes of a value: byte prefixes, a
@@ -244,6 +259,7 @@ _LOOSE_RUN_RE = re.compile(
 _SEPARATOR_RE = re.compile(
     r"(?<![0-9a-z])0x(?=[0-9a-f])|\\x(?=[0-9a-f]{2})|%3a|[^0-9a-z]"
 )
+_URL_COLON_RE = re.compile(r"%3a", re.IGNORECASE)
 _HEX_BYTES_RE = re.compile(r"[0-9a-f]{2}(?:[:\- ]?[0-9a-f]{2}){2,}")
 _ADDRESS_FORM_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 _ADDRESS_PREFIX_FORM_RE = re.compile(r"(?:[0-9a-f]{2}:){3,5}[0-9a-f]{0,2}")
@@ -352,10 +368,11 @@ def loose_addresses(line: str) -> list[str]:
     found = []
     for match in _LOOSE_RUN_RE.finditer(UUID_RE.sub("-", line)):
         shown = match.group(0)
-        digits = _NOT_HEX_RE.sub("", _BYTE_PREFIX_RE.sub(" ", shown.lower()))
+        plain = _URL_COLON_RE.sub(":", shown).lower()
+        digits = _NOT_HEX_RE.sub("", _BYTE_PREFIX_RE.sub(" ", plain))
         if (
             len(digits) == ADDRESS_DIGITS
-            and (not digits.isdecimal() or "x" in shown.lower())
+            and (not digits.isdecimal() or "x" in plain or "%3a" in shown.lower())
             and digits not in ALLOWED_SIX_BYTES
             and not BLUETOOTH_BASE_UUID_SUFFIX.endswith(digits)
             and not is_placeholder(digits)
