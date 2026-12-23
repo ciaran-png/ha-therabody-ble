@@ -699,10 +699,48 @@ async def test_refused_stop_keeps_the_link_and_the_running_state(
     hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
 ) -> None:
     client.ignore_stop = True
+    connects = client.connects
     with pytest.raises(HomeAssistantError):
         await goggles.async_stop_session()
     await settle(hass)
     assert goggles.state.is_running is True and client.is_connected
+    assert client.connects == connects  # The same link, not a new one.
+
+
+def _stop_late(client: FakeGogglesGattClient) -> None:
+    """The mask stops only after the three polls of Stop, before the next one."""
+
+    def _on_write(data: bytes) -> None:
+        if data[2] == STATUS and len(client.frames(STATUS)) == 4:
+            client.preset_pos = 0
+
+    client.ignore_stop, client.on_write = True, _on_write
+
+
+async def test_failed_stop_is_followed_by_a_read_without_waiting_for_a_tick(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    _stop_late(client)
+    with pytest.raises(HomeAssistantError, match="still report a running"):
+        await goggles.async_stop_session()
+    await settle(hass)
+    assert len(client.frames(STATUS)) == 4
+    assert goggles.state.is_running is False
+
+
+async def test_read_that_was_waiting_when_a_stop_failed_still_happens(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    _stop_late(client)
+    async with goggles._lock:
+        goggles._schedule_background_poll()
+        stop = asyncio.create_task(goggles.async_stop_session())
+        await asyncio.sleep(0)
+    with pytest.raises(HomeAssistantError, match="still report a running"):
+        await stop
+    await settle(hass)
+    assert len(client.frames(STATUS)) == 4
+    assert goggles.state.is_running is False
 
 
 async def test_confirmed_stop_keeps_the_charging_state(

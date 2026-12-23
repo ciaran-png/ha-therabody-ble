@@ -500,7 +500,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
 
     async def _async_quiet_refresh(self) -> None:
         try:
-            await self.async_refresh_telemetry(keep_open=True)
+            generation = -1
+            # A stop cuts a read short. If it did not end with a report, read after it.
+            while generation != self._generation and not self._stopping:
+                generation = self._generation
+                await self.async_refresh_telemetry(keep_open=True)
+                if not self._resync_needed:
+                    break
         except HomeAssistantError:
             self._failed_reads += 1
             _LOGGER.debug("Background status read failed; SmartGoggles may be off or busy")
@@ -978,12 +984,17 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         # Kept, because they are still the latest choices, but no longer on their way.
         self._unmet = {s: None if t is None else 0.0 for s, t in self._unmet.items()}
         self._status_event.set()
+        confirmed = False
         try:
             async with self._lock:
                 await self._async_stop_and_confirm()
+            confirmed = True
         finally:
             # And whatever was asked for while the stop was running.
             self._generation += 1
+            if not confirmed:
+                # Look again right away. After the line above, which would cancel it.
+                self._request_resync()
 
     async def _async_stop_and_confirm(self) -> None:
         sent = confirmed = refused = False
@@ -1018,9 +1029,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 raise _error("stop_refused" if refused else "stop_unconfirmed")
         finally:
             if not confirmed:
-                # Keep the link if there is one, and look again right away.
+                # Keep the link if there is one.
                 self._status_unread()
-                self._request_resync()
         if not self.state.is_charging:
             await self._async_disconnect()
 
