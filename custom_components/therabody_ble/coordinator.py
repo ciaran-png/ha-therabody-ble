@@ -359,10 +359,10 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     self.state.local_name = "SmartGoggles(2nd Gen)"
         if info.rssi is not None and info.rssi != 127:
             self.state.rssi = info.rssi
-        if scanner := scanner_friendly_name(self.hass, info.source):
-            self.state.nearest_scanner = scanner
-        if room := scanner_room_name(self.hass, info.source):
-            self.state.nearest_room = room
+        if info.source:
+            # Always both, so the room never belongs to an earlier receiver.
+            self.state.nearest_scanner = scanner_friendly_name(self.hass, info.source)
+            self.state.nearest_room = scanner_room_name(self.hass, info.source)
 
     def _last_heard(self) -> float | None:
         """Monotonic time the mask was last heard, from adverts or the open link.

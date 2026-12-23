@@ -106,8 +106,8 @@ class SmartGogglesState:
             self.button_press_count = max(0, data["button_press_count"])
         if isinstance(data.get("nearest_scanner"), str):
             self.nearest_scanner = data["nearest_scanner"]
-        if isinstance(data.get("nearest_room"), str):
-            self.nearest_room = data["nearest_room"]
+            room = data.get("nearest_room")
+            self.nearest_room = room if isinstance(room, str) else None
         if isinstance(data.get("last_seen"), str):
             try:
                 self.last_seen = dt.datetime.fromisoformat(data["last_seen"])

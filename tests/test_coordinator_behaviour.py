@@ -143,3 +143,18 @@ async def test_removing_the_mask_deletes_its_saved_state(
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert await Store(hass, STORAGE_VERSION, key).async_load() is None
+
+
+async def test_receiver_without_an_area_clears_the_room(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    rooms = {"AA:BB:CC:00:00:01": "Study nook", "AA:BB:CC:00:00:02": None}
+    with patch(
+        "custom_components.therabody_ble.coordinator.scanner_room_name",
+        side_effect=lambda _hass, source: rooms[source],
+    ):
+        fake_bt.advertise(make_service_info())
+        assert coordinator.state.nearest_room == "Study nook"
+        fake_bt.advertise(make_service_info(source="AA:BB:CC:00:00:02"))
+        assert coordinator.state.nearest_room is None
