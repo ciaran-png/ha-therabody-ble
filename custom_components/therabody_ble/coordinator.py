@@ -897,6 +897,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             if only_if_running and not self.state.is_running:
                 return False
             start_sent = True
+            self._heart_rate_corrected = False
             self._last_mode = mode
             sent_mono = time.monotonic()
             # Noted before it is confirmed: if the confirmation is lost, later changes
@@ -980,6 +981,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         """Stop the running treatment. Returns only once the mask has reported idle."""
         # First of all, before waiting for the lock: cancel everything on its way.
         self._generation += 1
+        # Stop turns the sensor off. It stays off until there is a new session.
+        self._heart_rate_corrected = True
         self.state.pending.clear()
         # Kept, because they are still the latest choices, but no longer on their way.
         self._unmet = {s: None if t is None else 0.0 for s, t in self._unmet.items()}

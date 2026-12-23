@@ -743,6 +743,45 @@ async def test_read_that_was_waiting_when_a_stop_failed_still_happens(
     assert goggles.state.is_running is False
 
 
+async def _refuse_a_stop(hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient) -> None:
+    client.ignore_stop = True
+    with pytest.raises(HomeAssistantError, match="still report a running"):
+        await goggles.async_stop_session()
+    client.ignore_stop = False
+    await settle(hass)
+    assert goggles.state.is_running is True
+
+
+async def test_sensor_stays_off_after_a_stop_that_was_not_confirmed(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _refuse_a_stop(hass, goggles, client)
+    for _tick in range(3):
+        await goggles._async_tick(None)
+        await goggles.async_refresh_telemetry(keep_open=True)
+    assert set(client.frames(HEART_RATE)) == {HEART_RATE_OFF}
+    # Using the switch is a new request.
+    await goggles.async_set_hr_enabled(True)
+    assert client.frames(HEART_RATE)[-1] == HEART_RATE_ON
+
+
+@pytest.mark.parametrize("after", ["idle", "start"])
+async def test_sensor_follows_its_switch_again_in_the_next_session(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, after: str
+) -> None:
+    await _refuse_a_stop(hass, goggles, client)
+    if after == "idle":
+        client.preset_pos = 0
+        await goggles.async_refresh_telemetry(keep_open=True)
+        client.preset_pos = 3  # Started on the mask.
+    else:
+        await goggles.async_start_session()
+    client.heart_rate_byte = 1
+    client.writes.clear()
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert client.frames(HEART_RATE) == [HEART_RATE_ON]
+
+
 async def test_confirmed_stop_keeps_the_charging_state(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:
