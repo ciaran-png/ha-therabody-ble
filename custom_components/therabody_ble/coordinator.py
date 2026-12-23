@@ -98,7 +98,12 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 _TRAILING_MAC_RE = re.compile(r"\s*\((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\)\s*$")
 _LOCAL_HCI_RE = re.compile(r"^(?:hci\d+|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})$", re.I)
-_RETRY_BACKOFF_SECONDS = 12.0
+# Shortest time between two background attempts, then longer after each one that got no
+# status report. The first value stays below one tick, so the next tick can retry.
+_RETRY_DELAYS_SECONDS = (12.0, 15.0, 60.0, 300.0)
+# One link drop in this time is answered at once; more of them wait like any retry.
+_DROP_RETRY_WINDOW_SECONDS = 60.0
+_MAX_UNANSWERED_POLLS = 3
 _TICK_SECONDS = 15
 _SAVE_DELAY_SECONDS = 1.0
 _CONFIRM_ATTEMPTS = 3
@@ -234,6 +239,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._generation = 0
         self._report_count = 0
         self._resync_needed = True
+        self._failed_reads = 0
+        self._unanswered_polls = 0
+        self._last_drop_retry_mono: float | None = None
         self._choices: dict[str, _Choice] = {}
         self._last_mode: str | None = None
         self._session_sent_mono: float | None = None
@@ -319,10 +327,18 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         now_mono = time.monotonic()
         needs_initial_battery = self.state.battery_level is None
         stale_sync = (now_mono - self._last_sync_mono) >= STATUS_POLL_INTERVAL_SECONDS
+        if woke_up:
+            self._failed_reads = 0
         if (woke_up or needs_initial_battery or stale_sync or self._resync_needed) and (
             now_mono - self._last_attempt_mono
-        ) >= _RETRY_BACKOFF_SECONDS:
+        ) >= self._retry_delay():
             self._schedule_background_poll()
+
+    def _retry_delay(self) -> float:
+        """Seconds to leave the mask alone, counted from the end of the last attempt."""
+        if self.state.is_running or (self.state.is_running is None and self.state.last_known_running):
+            return _RETRY_DELAYS_SECONDS[0]  # A treatment may be running: keep looking.
+        return _RETRY_DELAYS_SECONDS[min(self._failed_reads, len(_RETRY_DELAYS_SECONDS) - 1)]
 
     @callback
     def _update_from_service_info(
@@ -375,6 +391,16 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 ):
                     await self._async_disconnect()
                     return
+                if self._unanswered_polls >= _MAX_UNANSWERED_POLLS:
+                    # Connected but silent. Let go, so the link is not held for nothing.
+                    self._failed_reads += 1
+                    self._last_attempt_mono = time.monotonic()
+                    self._resync_needed = True
+                    self._mark_unknown()
+                    self.async_set_updated_data(self.state)
+                    await self._async_disconnect()
+                    return
+                self._unanswered_polls += 1
                 with contextlib.suppress(*_BLE_ERRORS):
                     await self._async_write(client, build_poll_status_frame())
             return
@@ -466,7 +492,10 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         try:
             await self.async_refresh_telemetry(keep_open=True)
         except HomeAssistantError:
+            self._failed_reads += 1
             _LOGGER.debug("Background status read failed; SmartGoggles may be off or busy")
+        finally:
+            self._last_attempt_mono = time.monotonic()
 
     def _update_device_registry_versions(self) -> None:
         if not self.config_entry:
@@ -517,6 +546,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._last_sync_mono = now_mono
             self._report_count += 1
             self._resync_needed = False
+            self._failed_reads = 0
+            self._unanswered_polls = 0
             self.state.battery_level = decoded.battery_level
             self.state.is_charging = decoded.is_charging
             self.state.error = decoded.error
@@ -586,8 +617,18 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self.state.heart_rate_bpm = None
         if not self._planned_disconnect and not self._stopping:
             # The link dropped on its own while the mask may still be running on its own
-            # timer. Reconnect to read the real state.
-            self._request_resync()
+            # timer. Reconnect to read the real state: at once after the first drop, from
+            # the tick when the link keeps dropping.
+            self._resync_needed = True
+            now = time.monotonic()
+            if (
+                self._last_drop_retry_mono is None
+                or now - self._last_drop_retry_mono >= _DROP_RETRY_WINDOW_SECONDS
+            ):
+                self._last_drop_retry_mono = now
+                self._schedule_background_poll()
+            else:
+                self._failed_reads += 1
         self.async_set_updated_data(self.state)
 
     def _raise_if_unloaded(self) -> None:
@@ -669,6 +710,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             raise
 
         self._client = client
+        self._unanswered_polls = 0
         self._last_activity_mono = time.monotonic()
         return client
 

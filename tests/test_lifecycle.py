@@ -89,3 +89,104 @@ async def test_waking_mask_is_read_once(
     await settle(hass)
     assert client.connects == before + 1
     assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_a_link_that_keeps_dropping_is_not_reopened_in_a_loop(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    before = client.connects
+    client.drop_link()
+    await settle(hass)
+    assert client.connects == before + 1  # The first drop is answered at once.
+    for _drop in range(5):
+        client.drop_link()
+        await settle(hass)
+        fake_bt.advertise()
+        await settle(hass)
+    assert client.connects == before + 1
+    # A treatment was running, so the next tick after the short delay tries again.
+    coordinator._last_attempt_mono = time.monotonic() - 13
+    await coordinator._async_tick(None)
+    await settle(hass)
+    assert client.connects == before + 2
+    assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_failed_reconnect_during_a_session_is_retried_soon(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    connect, patched_connect.side_effect = patched_connect.side_effect, BleakError("busy")
+    client.drop_link()
+    await settle(hass)
+    assert coordinator.state.is_running is True
+    client.preset_pos = 0  # Ends on its own while nobody can hear it.
+    patched_connect.side_effect = connect
+    coordinator._last_attempt_mono = time.monotonic() - 13
+    await coordinator._async_tick(None)
+    await settle(hass)
+    assert coordinator.state.is_running is False
+    assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_running_state_that_cannot_be_read_again_becomes_unknown(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    patched_connect.side_effect = BleakError("busy")
+    client.drop_link()
+    await settle(hass)
+    fake_bt.advertise()  # Still heard, just never readable.
+    coordinator._last_sync_mono = time.monotonic() - 130
+    await coordinator._async_tick(None)
+    assert coordinator.state.in_range is True and coordinator.state.is_running is None
+
+
+async def test_failed_reads_wait_longer_each_time(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, patched_connect: Any
+) -> None:
+    client.preset_pos = 0
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    await coordinator._async_disconnect()
+    patched_connect.side_effect = BleakError("busy")
+    coordinator._last_sync_mono = 0.0
+    delays = []
+    for _attempt in range(5):
+        delays.append(coordinator._retry_delay())
+        coordinator._last_attempt_mono = time.monotonic() - delays[-1] - 1
+        coordinator._maybe_poll(woke_up=False)
+        await settle(hass)
+    assert delays == [12.0, 15.0, 60.0, 300.0, 300.0]
+    assert coordinator.state.is_running is None  # Heard but unreadable is not "off".
+
+
+async def test_connected_but_silent_mask_is_let_go_and_unknown(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    client.silent = True
+    for _tick in range(3):
+        await coordinator._async_tick(None)
+        assert client.is_connected and coordinator.state.is_running is True
+    await coordinator._async_tick(None)
+    assert client.is_connected is False
+    assert coordinator.state.is_running is None
+    assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_heart_rate_that_stops_coming_in_is_cleared(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    frame = bytearray(80)
+    frame[65] = 62
+    client._emit(0x21, bytes(frame))
+    assert coordinator.state.heart_rate_bpm == 62
+    frame[65] = 0
+    client._emit(0x21, bytes(frame))
+    await coordinator._async_tick(None)
+    assert coordinator.state.heart_rate_bpm == 62  # One empty sample is not a loss.
+    coordinator._last_heart_rate_mono -= 20
+    await coordinator._async_tick(None)
+    assert coordinator.state.heart_rate_bpm is None
