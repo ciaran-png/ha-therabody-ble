@@ -9,8 +9,8 @@ Hardware behavior (verified on SmartGoggles 2nd Gen, WLT6200, FW 1.0.1 + HackRF)
 While the goggles are powered on, the coordinator connects automatically within ~1s
 of the first advertisement, unlocks with 'Goggles', reads battery/charging/version,
 and keeps the GATT notification stream open for up to 45s of idle time (or for the
-entire treatment/charging session) so card taps apply in <100 ms and physical mask
-button presses update Home Assistant immediately.
+entire treatment/charging session). Presses of the buttons on the mask show at the next
+status report, within about 15 seconds while connected.
 
 Home Assistant does not repeat advertisement callbacks while the advert stays the
 same, so presence is read from the age of the last advertisement on every tick, not
@@ -200,7 +200,7 @@ def scanner_room_name(hass: HomeAssistant, source: str | None) -> str | None:
 
 
 class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
-    """Coordinate passive wake detection and instant GATT control."""
+    """Coordinate passive wake detection and GATT control."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         address = normalize_mac(entry.data[CONF_ADDRESS])
