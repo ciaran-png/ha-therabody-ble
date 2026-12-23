@@ -162,6 +162,9 @@
     "change_session_over": {
       "message": "The setting is saved for the next session, but was not sent: the treatment has reached the set session duration. Press Start session to apply it with a fresh duration."
     },
+    "change_time_unknown": {
+      "message": "The setting is saved, but was not sent: Home Assistant does not know how much time this treatment has left, and sending it could make the treatment longer. Press Start session to apply it with the set session duration."
+    },
     "change_unconfirmed": {
       "message": "The setting was sent, but the goggles did not confirm it. If the treatment does not feel right, press the power button on the goggles."
     },

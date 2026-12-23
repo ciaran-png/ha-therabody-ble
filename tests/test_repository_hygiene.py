@@ -75,7 +75,7 @@ async def test_bluetooth_discovery_and_full_entity_lifecycle(
         assert coordinator.state.is_running is True
 
         # Start and stop session through coordinator
-        await coordinator.async_set_heat("medium")
+        await coordinator.async_set_heat("off")
         await coordinator.async_stop_session()
         assert coordinator.state.is_running is False
         assert fake_client.is_connected is False

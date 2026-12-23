@@ -38,14 +38,24 @@ SETTERS = [
 
 
 @pytest.fixture
-async def goggles(
+async def mask_started(
     hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
 ) -> SmartGogglesCoordinator:
-    """A mask that is connected and running Sleep at Low heat."""
+    """Connected and running Sleep at Low heat, started with the mask's own button."""
     coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
     assert coordinator.state.is_running is True
     client.writes.clear()
     return coordinator
+
+
+@pytest.fixture
+async def goggles(
+    mask_started: SmartGogglesCoordinator, client: FakeGogglesGattClient
+) -> SmartGogglesCoordinator:
+    """The same treatment, started from Home Assistant for 15 minutes."""
+    await mask_started.async_start_session()
+    client.writes.clear()
+    return mask_started
 
 
 async def settle(hass: HomeAssistant) -> None:
@@ -140,7 +150,7 @@ async def test_setting_is_kept_but_not_sent_when_the_mask_does_not_answer(
 async def test_setting_on_a_running_mask_sends_that_change_and_no_extra_time(
     goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any, expected: tuple
 ) -> None:
-    # 45 of 15 x 60 seconds have passed, so 14 whole minutes are left.
+    # Some of the 15 minutes has passed, so 14 whole minutes are left.
     await getattr(goggles, setter)(value)
     assert client.frames(UPLOAD, CONTROL) == [
         upload_frame(*expected),
@@ -169,11 +179,93 @@ async def test_repeated_changes_never_add_up_to_a_longer_session(
     offset += 240
     client.elapsed += 240
     client.writes.clear()
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="has reached the set session duration"):
         await goggles.async_set_heat("high")
     assert client.frames(UPLOAD, CONTROL) == []
     await goggles.async_set_heat("off")
     assert client.frames(UPLOAD) == [upload_frame("sleep", "off", "wave", 1)]
+
+
+@pytest.fixture
+def skip_time(monkeypatch: pytest.MonkeyPatch, client: FakeGogglesGattClient) -> Any:
+    """Let time pass for the coordinator and the mask."""
+    clock = time.monotonic
+    passed = 0
+
+    def _skip(seconds: int) -> None:
+        nonlocal passed
+        passed += seconds
+        client.elapsed += seconds
+
+    monkeypatch.setattr(
+        "custom_components.therabody_ble.coordinator.time.monotonic", lambda: clock() + passed
+    )
+    return _skip
+
+
+@pytest.mark.parametrize("seconds", [14 * 60 + 30, 16 * 60])
+async def test_less_than_a_minute_left_is_not_rounded_up(
+    goggles: Any, client: FakeGogglesGattClient, skip_time: Any, seconds: int
+) -> None:
+    skip_time(seconds)
+    for setter, value in SETTERS[:3]:
+        with pytest.raises(HomeAssistantError, match="has reached the set session duration"):
+            await getattr(goggles, setter)(value)
+    assert client.frames(UPLOAD, CONTROL) == []
+    # Turned down, and nothing that was refused before goes along with it.
+    await goggles.async_set_vibration("off")
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "low", "off", 1)]
+
+
+@pytest.mark.parametrize(("setter", "value"), SETTERS[:3])
+async def test_unknown_time_left_is_never_guessed(
+    mask_started: Any, client: FakeGogglesGattClient, setter: str, value: str
+) -> None:
+    with pytest.raises(HomeAssistantError, match="how much time"):
+        await getattr(mask_started, setter)(value)
+    assert client.frames(UPLOAD, CONTROL) == []
+    # Start is the way to send it: with a length that was asked for.
+    await mask_started.async_start_session()
+    chosen = {"mode": "sleep", "heat": "low", "vibration": "wave"}
+    chosen[setter.removeprefix("async_set_")] = value
+    assert client.frames(UPLOAD) == [upload_frame(*chosen.values(), 15)]
+
+
+@pytest.mark.parametrize(
+    ("setter", "sent"),
+    [
+        ("async_set_heat", ("sleep", "off", "wave", 1)),
+        ("async_set_vibration", ("sleep", "low", "off", 1)),
+    ],
+)
+async def test_turning_down_a_session_of_unknown_length_sends_the_shortest_time(
+    mask_started: Any, client: FakeGogglesGattClient, setter: str, sent: tuple
+) -> None:
+    await getattr(mask_started, setter)("off")
+    assert client.frames(UPLOAD) == [upload_frame(*sent)]
+    # It is off already: asking again must not begin another minute.
+    for _again in range(3):
+        await getattr(mask_started, setter)("off")
+    assert len(client.frames(UPLOAD)) == len(starts(client)) == 1
+
+
+async def test_a_new_duration_is_sent_to_a_session_of_unknown_length(
+    mask_started: Any, client: FakeGogglesGattClient
+) -> None:
+    await mask_started.async_set_duration(20)
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "low", "wave", 20)]
+
+
+@pytest.mark.parametrize(("minutes", "sent"), [(5, 5), (30, 14)])
+async def test_a_duration_that_could_not_be_sent_can_only_shorten_later_changes(
+    goggles: Any, client: FakeGogglesGattClient, minutes: int, sent: int
+) -> None:
+    client.silent = True
+    with pytest.raises(HomeAssistantError):
+        await goggles.async_set_duration(minutes)
+    client.silent = False
+    await goggles.async_set_heat("off")
+    assert [f[15] for f in client.frames(UPLOAD)] == [sent]
 
 
 async def test_an_unconfirmed_change_does_not_lose_track_of_the_end(
@@ -526,14 +618,14 @@ async def test_session_ending_between_upload_and_start_is_left_alone(
 
 
 async def test_session_started_on_the_mask_does_not_change_the_saved_settings(
-    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+    hass: HomeAssistant, mask_started: Any, client: FakeGogglesGattClient
 ) -> None:
     client.preset_pos, client.heat_celsius, client.motor = 1, 43, 90
-    await goggles.async_refresh_telemetry(keep_open=True)
+    await mask_started.async_refresh_telemetry(keep_open=True)
     assert state_of(hass, "select", "heat_level").state == "high"
     assert state_of(hass, "select", "mode").state == "smart_relax"
     client.preset_pos = 0
-    await goggles.async_refresh_telemetry(keep_open=True)
+    await mask_started.async_refresh_telemetry(keep_open=True)
     assert state_of(hass, "select", "heat_level").state == "low"
     await call(hass, "button", "press", "start_session")
     assert client.frames(UPLOAD) == [upload_frame("sleep", "low", "wave", 15)]

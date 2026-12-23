@@ -65,12 +65,14 @@ from .const import (
     DOMAIN,
     HEAT_LEVELS,
     IDLE_DISCONNECT_SECONDS,
+    MIN_DURATION_MINUTES,
     PRESENCE_TIMEOUT_SECONDS,
     START_BLOCKING_FAULTS,
     STATUS_POLL_INTERVAL_SECONDS,
     STATUS_REPLY_SECONDS,
     STORAGE_VERSION,
     UNLOCK_REPLY_SECONDS,
+    VIB_OFF,
     WRITE_TIMEOUT_SECONDS,
 )
 from .models import SmartGogglesState
@@ -1107,13 +1109,30 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             deadline = now + minutes * 60
         else:
             # Whether a start resets the timer on the mask is not known, so only the
-            # time that is left is sent: a change must not make a session longer.
-            deadline = self._session_deadline or (
-                now - (self.state.elapsed_seconds or 0) + self.state.selected_duration * 60
-            )
-            if deadline <= now and not self._is_reduction(setting, settings[setting]):
-                raise _error("change_session_over")
-            minutes = clamp_duration((deadline - now) // 60)
+            # time that is left is sent: a change must not make a session longer. The
+            # mask does not report a length, so nothing is known to be left of a session
+            # that was not sent from here.
+            deadline = now if self._session_deadline is None else self._session_deadline
+            if "duration" in self._unmet:
+                deadline = min(deadline, now + self.state.selected_duration * 60)
+            minutes = int((deadline - now) // 60)
+            if minutes < 1:
+                if self.state.reported.get(setting) == settings[setting]:
+                    self._settle(setting)  # The mask does this already.
+                    return True
+                if not self._is_reduction(setting):
+                    raise _error(
+                        "change_time_unknown"
+                        if self._session_deadline is None
+                        else "change_session_over"
+                    )
+                # Turning something down goes out with the shortest time there is, and
+                # takes nothing along that would turn something up.
+                minutes = MIN_DURATION_MINUTES
+                settings = {
+                    s: value if self._is_reduction(s) else self.state.reported.get(s, value)
+                    for s, value in settings.items()
+                }
         applied = await self._async_send_session(
             client,
             settings,
@@ -1129,12 +1148,15 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             return True
         return setting not in self._unmet
 
-    def _is_reduction(self, setting: str, value: str) -> bool:
-        """True for a change that turns something down; those are always sent."""
+    def _is_reduction(self, setting: str) -> bool:
+        """True if the choice turns down what the mask reports; that is always sent."""
+        chosen = getattr(self.state, f"selected_{setting}")
         if setting == "heat":
             running = self.state.reported.get("heat", HEAT_LEVELS[-1])
-            return HEAT_LEVELS.index(value) < HEAT_LEVELS.index(running)
-        return value == "off"
+            return HEAT_LEVELS.index(chosen) < HEAT_LEVELS.index(running)
+        if setting == "vibration":
+            return chosen == VIB_OFF and self.state.reported.get("vibration") != VIB_OFF
+        return False
 
     async def _async_match_heart_rate_sensor(self, client: BleakClient) -> None:
         """Send the switch once more if a running mask reports the sensor differently.
