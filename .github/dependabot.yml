@@ -1,0 +1,8 @@
+# Only the GitHub Actions. The Python pins in requirements_test.txt belong to one Home Assistant
+# release and move together with it, by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
