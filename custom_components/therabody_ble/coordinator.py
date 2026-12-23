@@ -20,8 +20,10 @@ state and reconnects to read it again.
 Rules for a device that is worn over the eyes:
 - Only the Start button can start an idle mask. A changed setting is sent only after a
   fresh status report, read under the same lock, says that a treatment is running.
-- Stop outranks everything. It cancels whatever is queued before it or arrives while it
-  runs, and it succeeds only on a report that the mask is idle.
+- Stop outranks everything. It cancels whatever is queued before it and every setting
+  change that arrives while it runs, and it succeeds only on a report that the mask is
+  idle. A Start pressed while it runs waits for it and goes ahead only once that stop
+  is confirmed.
 - What is sent is built from the latest choices at the moment it is sent. A choice that
   the mask does not have yet outranks what the mask reports.
 - After a stop that was not confirmed, only the Start button sends anything that runs.
@@ -233,6 +235,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         # Bumped when Stop is pressed and again when it is done. A command carries the
         # value it started with and gives up as soon as it no longer matches.
         self._generation = 0
+        self._stops_pressed = 0
+        self._stop_confirmed = True
         self._report_count = 0
         self._resync_needed = True
         self._failed_reads = 0
@@ -814,9 +818,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         # Sent again for a running session, except for what is chosen while this waits.
         on_screen = self._settings_shown() if self.state.is_running else {}
         pressed_at = self._change_count
+        stops_pressed = self._stops_pressed
         self._starts_pending += 1
         try:
             async with self._lock:
+                if stops_pressed == self._stops_pressed and self._stop_confirmed:
+                    # Pressed after Stop, and that stop is confirmed by now.
+                    generation = self._generation
                 self._check_wanted(generation)
                 client = await self._async_ensure_connected()
                 self._check_wanted(generation)
@@ -1038,6 +1046,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         """Stop the running treatment. Returns only once the mask has reported idle."""
         # First of all, before waiting for the lock: cancel everything on its way.
         self._generation += 1
+        self._stops_pressed += 1
+        self._stop_confirmed = False
         # Stop turns the sensor off. It stays off until there is a new session.
         self._heart_rate_corrected = True
         # Kept, because they are still the latest choices, but no longer on their way: the
@@ -1048,7 +1058,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         try:
             async with self._lock:
                 await self._async_stop_and_confirm()
-            confirmed = True
+            confirmed = self._stop_confirmed = True
         finally:
             # And whatever was asked for while the stop was running.
             self._generation += 1
