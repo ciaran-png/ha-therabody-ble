@@ -181,7 +181,7 @@ async def test_repeated_changes_never_add_up_to_a_longer_session(
     offset += 240
     client.elapsed += 240
     client.writes.clear()
-    with pytest.raises(HomeAssistantError, match="has reached the set session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await goggles.async_set_heat("high")
     assert client.frames(UPLOAD, CONTROL) == []
     await goggles.async_set_heat("off")
@@ -211,7 +211,7 @@ async def test_less_than_a_minute_left_is_not_rounded_up(
 ) -> None:
     skip_time(seconds)
     for setter, value in SETTERS[:3]:
-        with pytest.raises(HomeAssistantError, match="has reached the set session duration"):
+        with pytest.raises(HomeAssistantError, match="less than a minute"):
             await getattr(goggles, setter)(value)
     assert client.frames(UPLOAD, CONTROL) == []
     # Turned down, and nothing that was refused before goes along with it.
@@ -392,7 +392,7 @@ async def _start_with_late_reports(
     goggles: Any, client: FakeGogglesGattClient, heat: str, *reports: int
 ) -> asyncio.Task[None]:
     """Choose a heat that needs Start, press it, and return once the start is compared."""
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await goggles.async_set_heat(heat)
     _late_reports(client, *reports)
     start = asyncio.create_task(goggles.async_start_session())
@@ -420,7 +420,7 @@ async def test_vibration_off_is_sent_while_the_reports_do_not_show_vibration_yet
 ) -> None:
     await goggles.async_set_vibration("off")
     await goggles.async_set_duration(1)
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await goggles.async_set_vibration("pulse")
     client.writes.clear()
 
@@ -455,11 +455,11 @@ async def test_vibration_off_does_not_turn_heat_up_while_the_reports_lag(
     while len(client.frames(STATUS)) < 4:
         await asyncio.sleep(0.001)
     # Reported, but not what was sent last: it must not pass as done.
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await goggles.async_set_heat("high")
     await goggles.async_set_vibration("off")
     # The call for Low goes on with the newer High, and ends with the same error.
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await low
     assert {f[10] for f in client.frames(UPLOAD)} == {37}
 
@@ -505,7 +505,7 @@ async def test_mode_just_started_is_kept_when_vibration_goes_off_before_it_is_re
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:
     await goggles.async_set_duration(1)
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await goggles.async_set_mode("focus")
     client.writes.clear()
 
@@ -517,7 +517,7 @@ async def test_mode_just_started_is_kept_when_vibration_goes_off_before_it_is_re
     start = asyncio.create_task(goggles.async_start_session())
     while len(client.frames(STATUS)) < 4:
         await asyncio.sleep(0.001)
-    with pytest.raises(HomeAssistantError, match="session duration"):
+    with pytest.raises(HomeAssistantError, match="less than a minute"):
         await goggles.async_set_mode("smart_relax")
     client.ignore_upload = client.ignore_start = True  # Only the frame matters here.
     change = asyncio.create_task(goggles.async_set_vibration("off"))
@@ -1424,7 +1424,7 @@ async def test_command_queued_behind_an_unload_does_nothing(
 
 
 @pytest.mark.parametrize("command", ["start", "heat"])
-async def test_command_queued_before_an_unload_says_that_nothing_was_sent(
+async def test_command_queued_before_an_unload_sends_nothing(
     hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, command: str
 ) -> None:
     async with goggles._lock:
@@ -1440,6 +1440,26 @@ async def test_command_queued_before_an_unload_says_that_nothing_was_sent(
         await queued
     assert await unload
     assert client.frames(UPLOAD, CONTROL) == []
+
+
+@pytest.mark.parametrize("command", ["start", "heat"])
+async def test_unload_right_after_the_start_frame_does_not_claim_that_nothing_was_sent(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, command: str
+) -> None:
+    if command == "start":
+        await _idle(goggles, client)
+    action = goggles.async_start_session() if command == "start" else goggles.async_set_heat("high")
+    sent = asyncio.create_task(action)
+    while not starts(client):
+        await asyncio.sleep(0)
+    unload = asyncio.create_task(hass.config_entries.async_unload(goggles.config_entry.entry_id))
+    with pytest.raises(HomeAssistantError, match="shutting down") as error:
+        await sent
+    assert await unload
+    assert client.running
+    message = str(error.value)
+    assert "Nothing was sent" not in message
+    assert "not confirmed" in message and "press the power button" in message
 
 
 @pytest.mark.parametrize("command", ["start", "heat"])

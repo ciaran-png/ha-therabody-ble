@@ -163,7 +163,7 @@
       "message": "The setting is saved, but it could not be sent to the goggles. If a treatment is running, it continues as it was. The setting goes out with the next change or start."
     },
     "change_session_over": {
-      "message": "The setting is saved for the next session, but was not sent: the treatment has reached the set session duration. Press Start session to apply it with a fresh duration."
+      "message": "The setting is saved for the next session, but was not sent: less than a minute of the session is left. Press Start session to apply it with a fresh duration."
     },
     "change_time_unknown": {
       "message": "The setting is saved, but was not sent: Home Assistant does not know how much time this treatment has left, and sending it could make the treatment longer. Press Start session to apply it with the set session duration."
@@ -178,7 +178,7 @@
       "message": "The heart rate sensor setting is saved, but it could not be sent to the goggles."
     },
     "integration_stopping": {
-      "message": "The SmartGoggles integration is shutting down. Nothing was sent to the goggles."
+      "message": "The SmartGoggles integration is shutting down, so this was not completed or not confirmed. If a treatment is running, press the power button on the goggles."
     },
     "mask_not_heard": {
       "message": "SmartGoggles cannot be reached. Turn it on with the power button on the goggles, keep it near a Bluetooth adapter or proxy, then try again."
