@@ -1199,10 +1199,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             # time that is left is sent: a change must not make a session longer. The
             # mask does not report a length, so nothing is known to be left of a session
             # that was not sent from here.
-            deadline = now if self._session_deadline is None else self._session_deadline
-            if "duration" in self._unmet:
-                deadline = min(deadline, now + self.state.selected_duration * 60)
-            minutes = int((deadline - now) // 60)
+            left = self._seconds_left(now)
+            deadline = now + left
+            minutes = int(left // 60)
             if minutes < 1:
                 if self._may_run(setting) == {settings[setting]}:
                     self._settle(setting)  # The mask does this already.
@@ -1236,6 +1235,15 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             _LOGGER.debug("The session ended while a setting was being sent")
             return True
         return setting not in self._unmet
+
+    def _seconds_left(self, now: float) -> float:
+        """Seconds a changed setting may still run for, as far as that is known."""
+        left = 0.0 if self._session_deadline is None else self._session_deadline - now
+        if "duration" in self._unmet:
+            # Compared as a length. As a deadline, (now + x) - now can come out a hair
+            # under x, which loses a whole minute when it is counted in minutes.
+            left = min(left, self.state.selected_duration * 60.0)
+        return left
 
     def _is_reduction(self, setting: str) -> bool:
         """True if the choice turns down what the mask may be doing; that is always sent."""

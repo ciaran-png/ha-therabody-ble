@@ -299,6 +299,29 @@ async def test_a_duration_that_could_not_be_sent_can_only_shorten_later_changes(
     assert [f[15] for f in client.frames(UPLOAD)] == [sent]
 
 
+# Clock readings for which (now + 300) - now is a hair under 300 in floating point.
+UNLUCKY_CLOCK_READINGS = [934.524, 1021.959, 131023.316]
+
+
+@pytest.mark.parametrize("now", UNLUCKY_CLOCK_READINGS)
+async def test_an_unsent_duration_is_counted_in_whole_minutes_at_any_clock_reading(
+    goggles: Any, now: float
+) -> None:
+    assert (now + 300) - now < 300
+    goggles._session_deadline = now + 900
+    goggles._unmet["duration"] = None
+    goggles.state.selected_duration = 5
+    assert goggles._seconds_left(now) == 300.0
+    assert int(goggles._seconds_left(now) // 60) == 5
+
+
+async def test_nothing_is_known_to_be_left_of_a_session_of_unknown_length(goggles: Any) -> None:
+    goggles._session_deadline = None
+    goggles._unmet["duration"] = None
+    goggles.state.selected_duration = 5
+    assert goggles._seconds_left(time.monotonic()) == 0.0
+
+
 async def test_an_unconfirmed_change_does_not_lose_track_of_the_end(
     hass: HomeAssistant,
     goggles: Any,
