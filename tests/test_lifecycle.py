@@ -17,6 +17,10 @@ from .fake_goggles import CONTROL, STATUS, UNLOCK, UPLOAD, FakeGogglesGattClient
 
 pytestmark = pytest.mark.usefixtures("patched_connect", "fast")
 
+# An hour: longer than every wait the coordinator knows. The monotonic clock starts
+# near zero on a machine that has just booted, so 0.0 is not "long ago" there.
+LONG_AGO_SECONDS = 3600.0
+
 
 async def settle(hass: HomeAssistant) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -81,7 +85,7 @@ async def test_waking_mask_is_read_once(
     coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
     await coordinator._async_disconnect()
     coordinator.state.in_range = False
-    coordinator._last_attempt_mono = 0.0
+    coordinator._last_attempt_mono = time.monotonic() - LONG_AGO_SECONDS
     before = client.connects
     fake_bt.advertise(make_service_info())
     await settle(hass)
@@ -154,7 +158,7 @@ async def test_failed_reads_wait_longer_each_time(
     coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
     await coordinator._async_disconnect()
     patched_connect.side_effect = BleakError("busy")
-    coordinator._last_sync_mono = 0.0
+    coordinator._last_sync_mono = time.monotonic() - LONG_AGO_SECONDS
     delays = []
     for _attempt in range(5):
         delays.append(coordinator._retry_delay())
@@ -256,7 +260,7 @@ async def test_no_connection_is_opened_after_an_unload(
         await coordinator._async_ensure_connected()
     # And nothing in the background sets out to try.
     finished = coordinator._bg_poll_task
-    coordinator._last_attempt_mono = 0.0
+    coordinator._last_attempt_mono = time.monotonic() - LONG_AGO_SECONDS
     coordinator._maybe_poll(woke_up=True)
     assert coordinator._bg_poll_task is finished
     coordinator._request_resync()

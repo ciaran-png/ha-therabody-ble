@@ -36,6 +36,10 @@ SETTERS = [
     ("async_set_duration", 20),
 ]
 
+# An hour: longer than every wait the coordinator knows. The monotonic clock starts
+# near zero on a machine that has just booted, so 0.0 is not "long ago" there.
+LONG_AGO_SECONDS = 3600.0
+
 
 @pytest.fixture
 async def mask_started(
@@ -1033,7 +1037,7 @@ async def test_stop_without_any_answer_is_an_error_and_not_off(
     # It keeps looking instead of going quiet, and corrects itself once it hears.
     await settle(hass)
     client.silent, client.preset_pos = False, 0
-    goggles._last_attempt_mono = 0.0
+    goggles._last_attempt_mono = time.monotonic() - LONG_AGO_SECONDS
     await goggles._async_tick(None)
     await settle(hass)
     assert goggles.state.is_running is False
@@ -1395,7 +1399,7 @@ async def test_contact_lost_while_running_is_unknown_then_read_again(
         assert state_of(hass, domain, key).state == "unknown", key
 
     fake_bt.ble_device = device
-    goggles._last_attempt_mono = 0.0
+    goggles._last_attempt_mono = time.monotonic() - LONG_AGO_SECONDS
     fake_bt.advertise()
     await settle(hass)
     assert goggles.state.is_running is True
