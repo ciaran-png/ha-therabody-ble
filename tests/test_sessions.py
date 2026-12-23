@@ -364,6 +364,203 @@ async def test_report_that_lags_behind_a_change_does_not_bring_the_old_heat_back
     assert [f[10] for f in client.frames(UPLOAD)] == [0, 0]
 
 
+def _late_reports(client: FakeGogglesGattClient, *heats: int) -> None:
+    """Report these heats in the next status replies, then the real one again."""
+    waiting = list(heats)
+    real: int | None = None
+
+    def _on_write(data: bytes) -> None:
+        nonlocal real
+        if data[2] == STATUS:
+            if real is None:
+                real = client.heat_celsius
+            client.heat_celsius = waiting.pop(0) if waiting else real
+        elif data[2] == CONTROL:
+            real = None  # The mask takes the uploaded heat over right after this.
+
+    client.on_write = _on_write
+
+
+async def _last_minute(goggles: Any, client: FakeGogglesGattClient, heat: str) -> None:
+    """Running for its last minute at this heat."""
+    await goggles.async_set_heat(heat)
+    await goggles.async_set_duration(1)
+    client.writes.clear()
+
+
+async def _start_with_late_reports(
+    goggles: Any, client: FakeGogglesGattClient, heat: str, *reports: int
+) -> asyncio.Task[None]:
+    """Choose a heat that needs Start, press it, and return once the start is compared."""
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await goggles.async_set_heat(heat)
+    _late_reports(client, *reports)
+    start = asyncio.create_task(goggles.async_start_session())
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    assert client.frames(UPLOAD) == [upload_frame("sleep", heat, "wave", 1)]
+    return start
+
+
+@pytest.mark.parametrize(("heat", "celsius"), [("off", 0), ("low", 37)])
+async def test_lower_heat_is_sent_while_the_reports_do_not_show_the_higher_one_yet(
+    goggles: Any, client: FakeGogglesGattClient, heat: str, celsius: int
+) -> None:
+    await _last_minute(goggles, client, heat)
+    start = await _start_with_late_reports(goggles, client, "high", *[celsius] * 8)
+    await asyncio.gather(start, goggles.async_set_heat(heat))
+    assert client.frames(UPLOAD)[-1] == upload_frame("sleep", heat, "wave", 1)
+    client.on_write = None
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert client.heat_celsius == celsius and goggles.state.shown("heat") == heat
+
+
+async def test_vibration_off_is_sent_while_the_reports_do_not_show_vibration_yet(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await goggles.async_set_vibration("off")
+    await goggles.async_set_duration(1)
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await goggles.async_set_vibration("pulse")
+    client.writes.clear()
+
+    def _late(data: bytes) -> None:
+        if data[2] == STATUS:
+            client.motor = 0
+
+    client.on_write = _late
+    start = asyncio.create_task(goggles.async_start_session())
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    await asyncio.gather(start, goggles.async_set_vibration("off"))
+    assert [f[11] for f in client.frames(UPLOAD)] == [254, 0]
+
+
+async def test_heat_just_started_is_kept_when_vibration_goes_off_before_it_is_reported(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _last_minute(goggles, client, "low")
+    start = await _start_with_late_reports(goggles, client, "high", *[37] * 6)
+    await asyncio.gather(start, goggles.async_set_vibration("off"))
+    assert client.frames(UPLOAD)[-1] == upload_frame("sleep", "high", "off", 1)
+
+
+async def test_vibration_off_does_not_turn_heat_up_while_the_reports_lag(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    """Heat went from High to Low, and High is still reported."""
+    await _last_minute(goggles, client, "high")
+    _late_reports(client, *[43] * 9)
+    low = asyncio.create_task(goggles.async_set_heat("low"))
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    # Reported, but not what was sent last: it must not pass as done.
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await goggles.async_set_heat("high")
+    await goggles.async_set_vibration("off")
+    # The call for Low goes on with the newer High, and ends with the same error.
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await low
+    assert {f[10] for f in client.frames(UPLOAD)} == {37}
+
+
+async def test_idle_reply_right_after_a_start_does_not_hide_the_heat_it_was_started_with(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    """The mask answers idle once, then runs, and does not report its new heat yet."""
+    await _last_minute(goggles, client, "off")
+    await _idle(goggles, client)
+    await goggles.async_set_heat("high")
+
+    def _late(data: bytes) -> None:
+        if data[2] == HEART_RATE and len(client.frames(UPLOAD)) == 1:
+            client.preset_pos = 0
+            client.send_status()
+            client.preset_pos = 3
+        elif data[2] == STATUS:
+            client.heat_celsius = 0
+
+    client.on_write = _late
+    start = asyncio.create_task(goggles.async_start_session())
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    await asyncio.gather(start, goggles.async_set_heat("off"))
+    assert [f[10] for f in client.frames(UPLOAD)] == [43, 0]
+
+
+async def test_lower_values_that_the_mask_reports_by_itself_are_not_raised_again(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.heat_celsius = 0
+    await goggles.async_set_mode("focus")
+    assert client.frames(UPLOAD) == [upload_frame("focus", "off", "wave", 14)]
+    await goggles.async_set_duration(1)
+    client.writes.clear()
+    client.motor, client.heat_celsius = 0, 37
+    await goggles.async_set_heat("off")
+    assert client.frames(UPLOAD) == [upload_frame("focus", "off", "off", 1)]
+
+
+async def test_mode_just_started_is_kept_when_vibration_goes_off_before_it_is_reported(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await goggles.async_set_duration(1)
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await goggles.async_set_mode("focus")
+    client.writes.clear()
+
+    def _late(data: bytes) -> None:
+        if data[2] == STATUS:
+            client.preset_pos = 3
+
+    client.on_write = _late
+    start = asyncio.create_task(goggles.async_start_session())
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    with pytest.raises(HomeAssistantError, match="session duration"):
+        await goggles.async_set_mode("smart_relax")
+    client.ignore_upload = client.ignore_start = True  # Only the frame matters here.
+    change = asyncio.create_task(goggles.async_set_vibration("off"))
+    while len(client.frames(UPLOAD)) < 2:
+        await asyncio.sleep(0.001)
+    client.on_write, client.preset_pos, client.motor = None, 2, 0
+    await asyncio.gather(start, change)
+    assert client.frames(UPLOAD)[-1] == upload_frame("focus", "low", "off", 1)
+
+
+async def test_start_waiting_while_a_session_from_the_mask_ends_uses_the_saved_choices(
+    mask_started: Any, client: FakeGogglesGattClient
+) -> None:
+    client.heat_celsius = 43
+    await mask_started.async_refresh_telemetry(keep_open=True)
+    assert mask_started.state.shown("heat") == "high"
+    client.preset_pos = 0  # Not reported before Start asks.
+    await mask_started.async_start_session()
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "low", "wave", 15)]
+
+
+@pytest.mark.parametrize("command", ["vibration", "start"])
+async def test_late_report_of_a_replaced_heat_does_not_send_it_again(
+    goggles: Any, client: FakeGogglesGattClient, command: str
+) -> None:
+    """Off, High, Off: the first Off is still reported at first, and then High."""
+    await goggles.async_set_heat("off")
+    client.writes.clear()
+    _late_reports(client, *[0] * 6)
+    high = asyncio.create_task(goggles.async_set_heat("high"))
+    while len(client.frames(STATUS)) < 4:
+        await asyncio.sleep(0.001)
+    await asyncio.gather(high, goggles.async_set_heat("off"))
+    assert [f[10] for f in client.frames(UPLOAD)] == [43, 0]
+    _late_reports(client, 43, 43)
+    await goggles.async_refresh_telemetry(keep_open=True)
+    if command == "start":
+        await goggles.async_start_session()
+    else:
+        await goggles.async_set_vibration("pulse")
+    assert [f[10] for f in client.frames(UPLOAD)] == [43, 0, 0]
+
+
 @pytest.mark.parametrize(
     ("setter", "value", "key", "before"),
     [

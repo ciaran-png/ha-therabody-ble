@@ -247,6 +247,10 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         # The number of the newest change of each setting, kept once it is done.
         self._chosen_at: dict[str, int] = {}
         self._starts_pending = 0
+        # When and with what the last start frames were sent, oldest first. The reports can
+        # still carry the values from before them.
+        self._recent_sends: list[tuple[float, dict[str, str]]] = []
+        self._sending = False
         # The mask may still be stopping, so a changed setting must not start it again.
         self._stop_unconfirmed = False
         self._last_mode: str | None = None
@@ -593,6 +597,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 self.state.reported.clear()
                 self._settle_after_session(now_mono)
                 self._forget_session()
+                if not self._sending:
+                    # Over. While one is being started, the mask may just not have begun.
+                    self._recent_sends.clear()
 
             if self.state.last_hw_clicks is not None and decoded.button_clicks != self.state.last_hw_clicks:
                 delta = (decoded.button_clicks - self.state.last_hw_clicks) & 0xFF
@@ -847,17 +854,41 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         return {
             setting: self.state.shown(setting)
             for setting in _SESSION_SETTINGS
-            if setting not in self._unmet
+            if not self._outranks_reports(setting)
         }
 
     def _settings_to_send(self, running: dict[str, str]) -> dict[str, str]:
         """The latest choices, and what runs now for settings that were not chosen here."""
         return {
             setting: getattr(self.state, f"selected_{setting}")
-            if setting in self._unmet or setting not in running
+            if self._outranks_reports(setting) or setting not in running
             else running[setting]
             for setting in _SESSION_SETTINGS
         }
+
+    def _recently_sent(self, setting: str) -> list[str]:
+        """The values sent so recently that the reports may not show them yet, oldest first."""
+        since = time.monotonic() - _REPORT_LAG_SECONDS
+        return [settings[setting] for sent, settings in self._recent_sends if sent > since]
+
+    def _outranks_reports(self, setting: str) -> bool:
+        """True if the choice made here says more than what the mask reports.
+
+        That is the case until the mask has it. When the setting went back and forth, a
+        report can match by being old, and a value that was replaced can still follow.
+        """
+        sent = self._recently_sent(setting)
+        chosen = getattr(self.state, f"selected_{setting}")
+        return setting in self._unmet or (
+            bool(sent) and sent[-1] == chosen and any(value != chosen for value in sent)
+        )
+
+    def _may_run(self, setting: str) -> set[str]:
+        """Every value the mask may be running with: the reported and the just sent ones."""
+        values = set(self._recently_sent(setting))
+        if setting in self.state.reported:
+            values.add(self.state.reported[setting])
+        return values
 
     async def _async_read_for_command(
         self, client: BleakClient, generation: int, failed: str
@@ -907,6 +938,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         start_sent = False
         outcome: bool | None = None
         differs: set[str] = set()
+        self._sending = True
         try:
             self._check_wanted(generation)
             await self._async_write(client, upload)
@@ -922,6 +954,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             # Noted before it is confirmed: if the confirmation is lost, later changes
             # still know when this session has to end.
             self._note_session(minutes, sent_mono, deadline)
+            self._recent_sends = [
+                send
+                for send in self._recent_sends
+                if send[0] > sent_mono - _REPORT_LAG_SECONDS
+            ] + [(sent_mono, dict(settings))]
             await self._async_write(client, build_preset_switch_frame(mode, True))
             self._last_activity_mono = sent_mono
             for setting, value in settings.items():
@@ -962,6 +999,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._request_resync()
             raise _error(unconfirmed if start_sent else failed) from err
         finally:
+            self._sending = False
             if start_sent and outcome is None:
                 # The start may have arrived. Never leave an earlier "not running" up.
                 self._status_unread()
@@ -1156,7 +1194,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 deadline = min(deadline, now + self.state.selected_duration * 60)
             minutes = int((deadline - now) // 60)
             if minutes < 1:
-                if self.state.reported.get(setting) == settings[setting]:
+                if self._may_run(setting) == {settings[setting]}:
                     self._settle(setting)  # The mask does this already.
                     return True
                 if not self._is_reduction(setting):
@@ -1169,7 +1207,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 # takes nothing along that would turn something up.
                 minutes = MIN_DURATION_MINUTES
                 settings = {
-                    s: value if self._is_reduction(s) else self.state.reported.get(s, value)
+                    s: value
+                    if self._is_reduction(s) or self._recently_sent(s)[-1:] == [value]
+                    else self._lowest_running(s, value)
                     for s, value in settings.items()
                 }
         applied = await self._async_send_session(
@@ -1188,14 +1228,25 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         return setting not in self._unmet
 
     def _is_reduction(self, setting: str) -> bool:
-        """True if the choice turns down what the mask reports; that is always sent."""
+        """True if the choice turns down what the mask may be doing; that is always sent."""
         chosen = getattr(self.state, f"selected_{setting}")
+        running = self._may_run(setting)
         if setting == "heat":
-            running = self.state.reported.get("heat", HEAT_LEVELS[-1])
-            return HEAT_LEVELS.index(chosen) < HEAT_LEVELS.index(running)
+            highest = max(map(HEAT_LEVELS.index, running), default=len(HEAT_LEVELS) - 1)
+            return HEAT_LEVELS.index(chosen) < highest
         if setting == "vibration":
-            return chosen == VIB_OFF and self.state.reported.get("vibration") != VIB_OFF
+            return chosen == VIB_OFF and running != {VIB_OFF}
         return False
+
+    def _lowest_running(self, setting: str, default: str) -> str:
+        """The lowest of the values the mask may be running with."""
+        running = self._may_run(setting)
+        if setting == "heat":
+            return min(running, key=HEAT_LEVELS.index, default=default)
+        if setting == "vibration" and VIB_OFF in running:
+            return VIB_OFF
+        sent = self._recently_sent(setting)
+        return sent[-1] if sent else self.state.reported.get(setting, default)
 
     async def _async_match_heart_rate_sensor(self, client: BleakClient) -> None:
         """Send the switch once more if a running mask reports the sensor differently.
