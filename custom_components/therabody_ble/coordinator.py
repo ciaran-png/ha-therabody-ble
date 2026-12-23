@@ -249,6 +249,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._last_heart_rate_mono: float = 0.0
         self._reported_heart_rate_on: bool | None = None
         self._heart_rate_corrected = False
+        self._unlisted_chambers: set[int] = set()
 
     async def async_start(self) -> None:
         """Restore persisted state and subscribe to Bluetooth advertisements."""
@@ -558,6 +559,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.elapsed_seconds = decoded.elapsed_seconds
             self.state.active_chamber = decoded.active_chamber
             self.state.chamber_state = decoded.chamber_state
+            if decoded.chamber_state is None and decoded.chamber_raw not in self._unlisted_chambers:
+                self._unlisted_chambers.add(decoded.chamber_raw)
+                _LOGGER.debug("Unlisted compression chamber value: %s", decoded.chamber_raw)
             self.state.is_running = decoded.is_running
             self.state.last_known_running = decoded.is_running
 

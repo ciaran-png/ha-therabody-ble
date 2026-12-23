@@ -35,6 +35,7 @@ from custom_components.therabody_ble.protocol import (
     build_rtc_sync_frame,
     build_unlock_frame,
     checksum8,
+    decode_chamber,
     decode_notification,
     is_smartgoggles_advertisement,
     model_label_from_name,
@@ -255,3 +256,11 @@ def test_builders_match_the_closed_frame_list() -> None:
         for minutes in range(1, 31)
     }
     assert built == KNOWN_FRAMES
+
+
+def test_unlisted_chamber_values_are_unknown_and_not_released() -> None:
+    assert decode_chamber(0) == (0, "released")
+    assert decode_chamber(2) == (1, "hold")
+    assert decode_chamber(16) == (3, "inflated")
+    for raw in (3, 9, 10, 33, 34, 36, 255):
+        assert decode_chamber(raw) == (0, None)

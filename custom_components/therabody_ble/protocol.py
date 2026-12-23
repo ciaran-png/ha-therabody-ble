@@ -113,7 +113,8 @@ class StatusReport:
     heat_level: str
     elapsed_seconds: int
     active_chamber: int
-    chamber_state: str
+    chamber_state: str | None
+    chamber_raw: int
     button_clicks: int
     preset_pos: int
     is_running: bool
@@ -301,8 +302,8 @@ def vibration_from_motors(motors_mask: int, levels: tuple[int, int, int, int]) -
     return VIB_HIGH
 
 
-def decode_chamber(raw_byte: int) -> tuple[int, str]:
-    """Decode byte 12 into (active_chamber 0..3, state)."""
+def decode_chamber(raw_byte: int) -> tuple[int, str | None]:
+    """Decode byte 12 into (active_chamber 0..3, state). None for a value not listed."""
     if raw_byte == 0:
         return 0, "released"
     if 1 <= raw_byte < 3:
@@ -311,7 +312,7 @@ def decode_chamber(raw_byte: int) -> tuple[int, str]:
         return 2, ("hold" if raw_byte == 8 else "inflated")
     if 16 <= raw_byte < 33:
         return 3, ("hold" if raw_byte == 32 else "inflated")
-    return 0, "released"
+    return 0, None
 
 
 def decode_version_bcd(msb: int, lsb: int) -> str:
@@ -374,6 +375,7 @@ def decode_notification(raw: bytes | bytearray) -> DecodedNotification | None:
             elapsed_seconds=elapsed,
             active_chamber=chamber_num,
             chamber_state=chamber_st,
+            chamber_raw=data[12],
             button_clicks=clicks,
             preset_pos=preset_pos,
             is_running=running,
