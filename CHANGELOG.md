@@ -2,18 +2,22 @@
 
 ## Unreleased
 
-These changes were tested with a simulated mask, not yet on hardware.
+These changes are covered by automated tests against a simulated mask. They have not yet been checked on a real one.
 
 - **Settings never start a treatment.** A changed mode, heat, vibration or duration is sent only after the mask has just reported a running treatment. Otherwise it is saved for the next start. Only **Start session** starts an idle mask.
-- **Settings never add time.** A changed mode, heat or vibration is sent with the minutes that are left. A changed duration and **Start session** still begin a full new duration.
+- **The latest choice reaches the mask.** A setting changed while a start is connecting or not yet confirmed is sent too. A choice that was replaced in the meantime is not sent any more. A choice that could not be sent goes out with the next change or start.
+- **Settings are compared.** It is an error if the mask still reports another mode, heat or vibration about 10 seconds after they were sent.
+- **Settings no longer send a full new duration.** A changed mode, heat or vibration is sent with the whole minutes that are left. If less than a minute is left, or the time left is not known because the treatment was started on the mask or before Home Assistant restarted, it is saved with an error. Only a lower heat or vibration off is still sent then, with one minute. A changed duration and **Start session** still send the full duration.
 - **Stop needs an answer.** Stop is sent first, repeated up to three times, and succeeds only when the mask reports that it is idle. Otherwise it is an error that points to the power button. It also cancels a start or a setting that is still on its way.
+- **After a stop that was not confirmed,** the mask is read again right away and the heart rate sensor is not switched back on by itself. Changed settings are saved with an error instead of sent until the mask reports idle or **Start session** is pressed.
 - **Start needs an answer too.** It is an error if the mask does not report a running treatment. Start is refused while the mask reports a heater or battery fault.
 - **Unknown instead of off.** Treatment running, Charging, Compression chamber, Device status and Elapsed time are unknown until the mask has been read, and after contact is lost. A mask that was idle when it was last read stays "not running".
 - **Your settings stay yours.** A session started on the mask shows its own mode, heat and vibration while it runs, and no longer replaces the saved ones.
 - Refresh status is an error when the mask does not answer. Lost reads are repeated after seconds, with longer waits when they keep failing.
 - The heart rate sensor on the mask follows its switch, off included.
-- Card: Stop always works, also while a start is connecting. The session length is shown only for sessions started from Home Assistant.
+- Card: Stop can be pressed whenever a treatment is running or its state is unknown, also while a start is connecting. The session length is shown only for sessions started from Home Assistant.
 - Diagnostics no longer contain the hardware address of a mask that was added before its name was received.
+- The setup texts say to close the Therabody app.
 - README: a safety section, what each state means, and corrected setup, entity and card notes. The protocol notes now mark what is verified, inferred or not recorded.
 - Nearest receiver and its room always belong together. Icons for charging, range and faults follow the state. Error messages can be translated.
 

@@ -37,9 +37,9 @@ You also need:
 The mask is worn over the eyes. Follow the manufacturer's manual and its warnings, and start a treatment only when the person wearing it is ready.
 
 - **What Home Assistant can command.** Heat (off, 37, 40 or 43 °C), vibration, the compression pattern of the chosen mode, the session length (1 to 30 minutes), the heart rate sensor, and start and stop. Anyone who can use your dashboard, and any automation, can do the same.
-- **Settings changed during a treatment take effect immediately.** There is no need to press Start or Apply. Changing a setting while no treatment runs only saves it: only **Start session** starts one.
-- **The power button on the mask always stops it.** It does not depend on Home Assistant or Bluetooth. Use it whenever Home Assistant shows an error or cannot reach the mask.
-- **The state can be unknown.** Out of range, Home Assistant cannot tell whether a treatment is still running, so it shows unknown. Unknown does not mean stopped.
+- **Settings changed during a treatment are sent to the mask at once.** There is no need to press Start or Apply. Changing a setting while no treatment runs only saves it: only **Start session** starts one.
+- **Use the power button on the mask as the fallback.** Press it whenever Home Assistant shows an error or cannot reach the mask, and check that the mask has stopped.
+- **The state can be unknown.** If contact is lost during a treatment, Home Assistant shows unknown. Unknown does not mean stopped. A mask that was idle when it was last read stays "not running", even if a treatment was started on the mask since.
 - **Home Assistant has no cut-off of its own.** It sends the session length to the mask and leaves the timing to it. Restarting Home Assistant, or reloading, disabling or removing the integration, does not send a stop. Press **Stop session** or the power button first.
 
 The start, stop and state handling was reworked after version 0.1.0. These changes are covered by automated tests against a simulated mask and have not been re-verified on hardware. The [protocol notes](docs/protocol-spec.md#4-session-behaviour) list what is still open.
@@ -87,8 +87,8 @@ Copy `custom_components/therabody_ble` into your Home Assistant `config/custom_c
 | Select | Mode | SmartRelax, Focus or Sleep. Sent at once while a treatment runs |
 | Select | Heat | Off, Low, Medium or High. Sent at once while a treatment runs |
 | Select | Vibration | Off, Low, High, Wave or Pulse. Sent at once while a treatment runs |
-| Number | Session duration | 1 to 30 minutes. Changing it while a treatment runs begins that full duration again |
-| Button | Start session | Starts a treatment with the selected mode, heat, vibration and duration. While one runs, sends the settings on screen again with the full duration |
+| Number | Session duration | 1 to 30 minutes. Changing it while a treatment runs sends that full duration to the mask |
+| Button | Start session | Starts a treatment with the selected mode, heat, vibration and duration. While one runs, sends the settings on screen again with the full duration, and with them any choice the mask has not taken yet |
 | Button | Stop session | Stops the treatment. Succeeds only when the mask reports that it is idle, otherwise it is an error |
 | Button | Refresh status | Connects and reads battery and status. An error if the mask does not answer |
 | Switch | Heart rate sensor | Turns the optical heart rate sensor on or off for treatments, including a running one |
@@ -110,10 +110,13 @@ Entity ids end in the entity's name and, unless you rename the device, contain t
 
 ### During a treatment
 
-- **A changed setting is checked first.** Home Assistant reads the mask's status and sends the change only if a treatment is running. If the mask is idle, the change is saved for the next start. If the mask does not answer, the change is saved and you get an error.
-- **A changed mode, heat or vibration does not add time.** It is sent with the whole minutes that are left, at least one. Once the set duration is used up, only a lower heat, or heat or vibration off, is still sent.
-- **Treatments started on the mask** show their own mode, heat and vibration while they run. Afterwards the selects return to your own choices, and **Start session** uses those. The mask does not report a session length, so for a changed setting the time left is counted from **Session duration** in Home Assistant.
+- **A changed setting is checked first.** Home Assistant reads the mask's status and sends the change only if a treatment is running. If the mask is idle, the change is saved for the next start. If the mask does not answer, the change is saved and you get an error. A saved change goes out with your next change or start.
+- **It is checked afterwards too.** If the mask still reports another mode, heat or vibration after about 10 seconds, you get an error and the select shows what the mask reports.
+- **The latest choice counts.** A setting changed while a start is connecting, or while another change is being sent, is still sent. A choice you have replaced is not sent any more.
+- **A changed mode, heat or vibration is sent with the whole minutes that are left.** With less than a minute left it is not sent and you get an error. The exception is turning something down (a lower heat, or vibration off): that is still sent, with one minute, the shortest time the mask can be given. This is the only case in which a changed mode, heat or vibration can add time, and it is less than a minute each time.
+- **Treatments started on the mask** show their own mode, heat and vibration while they run. Afterwards the selects return to your own choices, and **Start session** uses those. The mask does not report a session length, so Home Assistant does not know how much time is left. It therefore sends only a lower heat or vibration off, with one minute, so the treatment may end soon after. Any other mode, heat or vibration is saved with an error. To use it, press **Start session** (**Apply** on the card) or change **Session duration**, which both send a full duration. The same goes for a treatment that was running when Home Assistant restarted.
 - **Stop comes first.** It is sent up to three times, and it cancels a start or a setting change that is still on its way.
+- **After a stop that was not confirmed,** a changed setting is saved with an error and not sent, because sending it could start the treatment again. This ends when the mask reports that it is idle or you press **Start session**.
 - **Start is refused** while the mask reports a heater or battery fault, and when the mask does not answer.
 
 ### When the state is unknown
@@ -144,7 +147,7 @@ layout: full          # or compact, which hides the mode, heat and vibration pic
 ```
 
 Notes:
-- The mode, heat and vibration pickers act at once while a treatment runs. **Apply** sends everything again with the full duration.
+- The mode, heat and vibration pickers send at once while a treatment runs, within the limits [described above](#during-a-treatment). **Apply** sends everything again with the full duration.
 - **Stop** shows while a treatment runs or its state is unknown, and while a start is connecting.
 - The total time shows only for sessions sent from Home Assistant, because the mask does not report a session length.
 - The card follows your theme, light and dark.
@@ -225,9 +228,13 @@ See [`docs/protocol-spec.md`](docs/protocol-spec.md) for wire protocol notes on 
 
 ```bash
 pip install -r requirements_test.txt
+ruff check .
+node --check custom_components/therabody_ble/frontend/therabody-goggles-card.js
 pytest -v
-python3 scripts/audit_no_secrets.py
+python3 scripts/audit_no_secrets.py --history
 ```
+
+These are the commands CI runs. With `--history` the privacy audit also reads every earlier version of every file and the commit messages. Without it, only the present files are checked.
 
 The tests run a real Home Assistant core against a simulated mask. No hardware is involved.
 
