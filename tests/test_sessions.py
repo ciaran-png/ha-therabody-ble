@@ -93,7 +93,8 @@ async def test_setting_queued_before_a_stop_is_dropped_too(
         await asyncio.sleep(0)
         stop = asyncio.create_task(goggles.async_stop_session())
         await asyncio.sleep(0)
-    await change
+    with pytest.raises(HomeAssistantError, match="last stop was not confirmed"):
+        await change
     with pytest.raises(HomeAssistantError):
         await stop
     assert client.frames(UPLOAD) == [] and starts(client) == []
@@ -109,7 +110,8 @@ async def test_anything_asked_for_during_a_refused_stop_is_dropped(
     start = asyncio.create_task(goggles.async_start_session())
     with pytest.raises(HomeAssistantError, match="still report a running"):
         await stop
-    await change
+    with pytest.raises(HomeAssistantError, match="last stop was not confirmed"):
+        await change
     with pytest.raises(HomeAssistantError, match="cancelled"):
         await start
     assert client.frames(UPLOAD) == [] and starts(client) == []
@@ -780,6 +782,36 @@ async def test_sensor_follows_its_switch_again_in_the_next_session(
     client.writes.clear()
     await goggles.async_refresh_telemetry(keep_open=True)
     assert client.frames(HEART_RATE) == [HEART_RATE_ON]
+
+
+@pytest.mark.parametrize(("setter", "value"), [*SETTERS, ("async_set_heat", "off")])
+async def test_setting_after_a_failed_stop_waits_for_start(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, setter: str, value: Any
+) -> None:
+    await _refuse_a_stop(hass, goggles, client)
+    with pytest.raises(HomeAssistantError, match="last stop was not confirmed"):
+        await getattr(goggles, setter)(value)
+    assert client.frames(UPLOAD) == [] and starts(client) == []
+    await goggles.async_start_session()
+    chosen = {"mode": "sleep", "heat": "low", "vibration": "wave", "duration": 15}
+    chosen[setter.removeprefix("async_set_")] = value
+    assert client.frames(UPLOAD) == [upload_frame(*chosen.values())]
+    # Start was pressed, so changes are sent again.
+    await goggles.async_set_vibration("high")
+    assert len(client.frames(UPLOAD)) == 2
+
+
+async def test_idle_report_ends_the_wait_after_a_failed_stop(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    await _refuse_a_stop(hass, goggles, client)
+    client.preset_pos = 0
+    await goggles.async_set_heat("off")  # Reads idle, so it is just saved.
+    assert client.frames(UPLOAD) == [] and starts(client) == []
+    client.preset_pos = 3  # Started on the mask.
+    await goggles.async_refresh_telemetry(keep_open=True)
+    await goggles.async_set_vibration("off")
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "low", "off", 1)]
 
 
 async def test_confirmed_stop_keeps_the_charging_state(

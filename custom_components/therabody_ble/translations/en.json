@@ -156,6 +156,9 @@
     }
   },
   "exceptions": {
+    "change_held_after_stop": {
+      "message": "The setting is saved, but was not sent, because the last stop was not confirmed. To stop the treatment, press Stop session again or press the power button on the goggles. To treat with this setting, press Start session."
+    },
     "change_not_sent": {
       "message": "The setting is saved, but it could not be sent to the goggles. If a treatment is running, it continues as it was. The setting goes out with the next change or start."
     },

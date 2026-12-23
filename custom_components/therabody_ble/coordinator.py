@@ -24,6 +24,7 @@ Rules for a device that is worn over the eyes:
   runs, and it succeeds only on a report that the mask is idle.
 - What is sent is built from the latest choices at the moment it is sent. A choice that
   the mask does not have yet outranks what the mask reports.
+- After a stop that was not confirmed, only the Start button sends anything that runs.
 - "Not running" always comes from a report. Without one the state is unknown.
 """
 from __future__ import annotations
@@ -244,6 +245,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._changes: dict[str, int] = {}
         self._change_count = 0
         self._starts_pending = 0
+        # The mask may still be stopping, so a changed setting must not start it again.
+        self._stop_unconfirmed = False
         self._last_mode: str | None = None
         self._session_sent_mono: float | None = None
         self._session_deadline: float | None = None
@@ -584,6 +587,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             else:
                 self.state.heart_rate_bpm = None
                 self._heart_rate_corrected = False
+                self._stop_unconfirmed = False
                 self.state.reported.clear()
                 self._settle_after_session(now_mono)
                 self._forget_session()
@@ -898,6 +902,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 return False
             start_sent = True
             self._heart_rate_corrected = False
+            self._stop_unconfirmed = False
             self._last_mode = mode
             sent_mono = time.monotonic()
             # Noted before it is confirmed: if the confirmation is lost, later changes
@@ -996,6 +1001,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             # And whatever was asked for while the stop was running.
             self._generation += 1
             if not confirmed:
+                self._stop_unconfirmed = self.state.is_running is not False
                 # Look again right away. After the line above, which would cancel it.
                 self._request_resync()
 
@@ -1089,6 +1095,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                         done = await self._async_apply_change(setting, generation)
         except _Superseded:
             self._raise_if_unloaded()
+            async with self._lock:  # Free once the stop is done.
+                pass
+            self._raise_if_unloaded()
+            if self._stop_unconfirmed:
+                raise _error("change_held_after_stop") from None
         finally:
             if self._changes.get(setting) == change:
                 del self._changes[setting]
@@ -1114,6 +1125,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             raise _error("change_not_sent")
         if not self.state.is_running:
             return True
+        if self._stop_unconfirmed:
+            raise _error("change_held_after_stop")
 
         now = time.monotonic()
         settings = self._settings_to_send(self.state.reported)
