@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 from custom_components.therabody_ble.card_setup import (
-    ALREADY_THERE,
     ADDED,
+    ALREADY_THERE,
     async_add_card,
     has_card,
     with_card,

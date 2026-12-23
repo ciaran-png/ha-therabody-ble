@@ -5,9 +5,9 @@ import json
 from typing import Any
 from unittest.mock import patch
 
-import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+import pytest
 
 from custom_components.therabody_ble.diagnostics import async_get_config_entry_diagnostics
 

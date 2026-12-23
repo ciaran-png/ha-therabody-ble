@@ -160,9 +160,8 @@ def is_smartgoggles_advertisement(
     """Return True if an advertisement belongs to SmartGoggles (1st or 2nd Gen)."""
     if local_name and local_name.strip().lower().startswith("smartgoggles"):
         return True
-    if tag := _extract_model_tag(service_data):
-        if tag.startswith(ADVERT_MODEL_PREFIX):
-            return True
+    if (tag := _extract_model_tag(service_data)) and tag.startswith(ADVERT_MODEL_PREFIX):
+        return True
     if service_uuids and local_name and "goggles" in local_name.lower():
         return any(u.lower() == UUID_SERVICE for u in service_uuids)
     return False

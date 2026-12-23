@@ -1,6 +1,7 @@
 """Runtime state model for Therabody SmartGoggles BLE."""
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import datetime as dt
 from typing import Any
@@ -109,7 +110,5 @@ class SmartGogglesState:
             room = data.get("nearest_room")
             self.nearest_room = room if isinstance(room, str) else None
         if isinstance(data.get("last_seen"), str):
-            try:
+            with suppress(ValueError):
                 self.last_seen = dt.datetime.fromisoformat(data["last_seen"])
-            except ValueError:
-                pass

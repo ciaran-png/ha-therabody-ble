@@ -167,9 +167,12 @@ class SmartGogglesConfigFlow(ConfigFlow, domain=DOMAIN):
                 found_future: asyncio.Future[BluetoothServiceInfoBleak] = self.hass.loop.create_future()
 
                 def _cb(info: BluetoothServiceInfoBleak, _change: Any) -> None:
-                    if _is_goggles(info) and normalize_mac(info.address) not in configured:
-                        if not found_future.done():
-                            found_future.set_result(info)
+                    if (
+                        _is_goggles(info)
+                        and normalize_mac(info.address) not in configured
+                        and not found_future.done()
+                    ):
+                        found_future.set_result(info)
 
                 unsub = bluetooth.async_register_callback(
                     self.hass,

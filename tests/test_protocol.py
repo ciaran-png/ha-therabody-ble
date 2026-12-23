@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+
 import pytest
 
 from custom_components.therabody_ble.const import (

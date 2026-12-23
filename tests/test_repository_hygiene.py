@@ -15,7 +15,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from custom_components.therabody_ble.const import DOMAIN
 from custom_components.therabody_ble.diagnostics import async_get_config_entry_diagnostics
 
-from .conftest import FakeBluetooth, GOGGLES_ADDRESS, make_service_info
+from .conftest import GOGGLES_ADDRESS, FakeBluetooth, make_service_info
 from .fake_goggles import FakeGogglesGattClient
 
 ROOT = Path(__file__).resolve().parent.parent
