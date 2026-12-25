@@ -19,7 +19,8 @@ state and reconnects to read it again.
 
 Rules for a device that is worn over the eyes:
 - Only the Start button can start an idle mask. A changed setting is sent only after a
-  fresh status report, read under the same lock, says that a treatment is running.
+  fresh status report, read under the same lock, says that a treatment is running. An
+  earlier report of an idle mask does not count: the wearer may have started it since.
 - Stop outranks everything. It cancels whatever is queued before it and every setting
   change that arrives while it runs, and it succeeds only on a report that the mask is
   idle. A Start pressed while it runs waits for it and goes ahead only once that stop
@@ -261,7 +262,6 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._session_sent_mono: float | None = None
         self._session_deadline: float | None = None
         self._last_heart_rate_mono: float = 0.0
-        self._reported_heart_rate_on: bool | None = None
         self._heart_rate_corrected = False
         self._unlisted_chambers: set[int] = set()
 
@@ -388,6 +388,14 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         times = [t for t in (info.time if info else None, self._last_mono_seen) if t is not None]
         return max(times) if times else None
 
+    def _is_heard(self) -> bool:
+        """True if anything, a listening proxy included, heard the mask lately."""
+        last = self._last_heard()
+        return (
+            last is not None
+            and (bluetooth.MONOTONIC_TIME() - last) <= PRESENCE_TIMEOUT_SECONDS
+        )
+
     async def _async_tick(self, _now: dt.datetime) -> None:
         self._drop_stale_values()
         if self._client and self._client.is_connected:
@@ -429,15 +437,18 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._mark_unknown()
             self.async_set_updated_data(self.state)
 
-        last = self._last_heard()
-        alive = last is not None and (bluetooth.MONOTONIC_TIME() - last) <= PRESENCE_TIMEOUT_SECONDS
-        if alive:
+        if self._is_heard():
             woke_up = not self.state.in_range
             if woke_up:
                 self.state.in_range = True
                 self.async_set_updated_data(self.state)
             if bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True):
                 self._maybe_poll(woke_up=woke_up)
+            elif (
+                self.state.is_running is not None or self.state.is_charging is not None
+            ) and time.monotonic() - self._last_sync_mono > PRESENCE_TIMEOUT_SECONDS:
+                # Heard only by proxies that cannot connect, so nothing refreshes this.
+                self._status_unread()
             return
 
         if self.state.in_range:
@@ -590,7 +601,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.is_running = decoded.is_running
             self.state.last_known_running = decoded.is_running
 
-            self._reported_heart_rate_on = decoded.is_hr_enabled
+            self.state.hr_sensor_reported = decoded.is_hr_enabled if decoded.is_running else None
             if decoded.is_running:
                 self._last_activity_mono = now_mono
                 self._note_running(decoded, now_mono)
@@ -638,12 +649,12 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._forget_session()
 
     def _note_session(self, minutes: int, sent: float, deadline: float) -> None:
-        self.state.session_minutes = minutes
+        self.state.sent_minutes = minutes
         self._session_sent_mono = sent
         self._session_deadline = deadline
 
     def _forget_session(self) -> None:
-        self.state.session_minutes = None
+        self.state.sent_minutes = None
         self._session_sent_mono = None
         self._session_deadline = None
 
@@ -1123,18 +1134,14 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         generation = self._generation
         setattr(self.state, f"selected_{setting}", value)
         self._save_soon()
-        if not self._starts_pending and (
-            self.state.is_running is False
-            or (
-                self.state.is_running is None
-                and not self.state.last_known_running
-                and bluetooth.async_ble_device_from_address(
-                    self.hass, self.address, connectable=True
-                )
-                is None
-            )
+        if (
+            not self._starts_pending
+            and not self.state.last_known_running
+            and not self._is_heard()
         ):
-            # Idle, or never read and out of reach: a choice for the next session.
+            # Not heard for a while and not known to run: a choice for the next session. It is
+            # off, away or held by a phone, which cannot be told apart. A mask that was heard
+            # lately is read first, because a treatment may have been started on it since.
             self._settle(setting)
             self.async_set_updated_data(self.state)
             return
@@ -1179,6 +1186,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             client = await self._async_ensure_connected()
         except HomeAssistantError as err:
             self._raise_if_unloaded()
+            self._status_unread()
             raise _error("change_not_sent") from err
         self._check_wanted(generation)
         if not await self._async_read_for_command(client, generation, "change_not_sent"):
@@ -1275,7 +1283,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if (
             self.state.is_running
             and not self._heart_rate_corrected
-            and self._reported_heart_rate_on is not self.state.hr_sensor_enabled
+            and self.state.hr_sensor_reported is not self.state.hr_sensor_enabled
         ):
             self._heart_rate_corrected = True
             await self._async_write(client, build_ppg_control_frame(self.state.hr_sensor_enabled))
@@ -1288,6 +1296,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._save_soon()
         self.async_set_updated_data(self.state)
         if not self.state.is_running:
+            if self.state.last_known_running:
+                raise _error("heart_rate_not_sent")  # Contact was lost during a treatment.
             return
         async with self._lock:
             self._raise_if_unloaded()
@@ -1300,3 +1310,35 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 await self._async_write(client, build_ppg_control_frame(enabled))
             except _BLE_ERRORS as err:
                 raise _error("heart_rate_not_sent") from err
+        await self._async_confirm_heart_rate_sensor(enabled, generation)
+
+    async def _async_confirm_heart_rate_sensor(self, enabled: bool, generation: int) -> None:
+        """Raise if the running mask does not report the sensor as the switch was set.
+
+        Its reports may lag behind, so it is asked for a while. The lock is free between
+        two questions, so that a stop or a lower heat does not have to wait for this. A
+        mask whose reports leave the sensor out cannot confirm it, which is not an error.
+        """
+        for poll in range(round(_REPORT_LAG_SECONDS / _SETTINGS_POLL_SECONDS)):
+            if poll:
+                await asyncio.sleep(_SETTINGS_POLL_SECONDS)
+            async with self._lock:
+                self._raise_if_unloaded()
+                if generation != self._generation or self.state.hr_sensor_enabled is not enabled:
+                    return  # Stop turns the sensor off, and a newer choice is checked itself.
+                client = self._client
+                if client is None or not client.is_connected:
+                    return  # Sent again after the reconnect.
+                try:
+                    answered = await self._async_read_status(client)
+                except _BLE_ERRORS as err:
+                    raise _error("heart_rate_unconfirmed") from err
+                self._raise_if_unloaded()
+                if (
+                    generation != self._generation
+                    or not self.state.is_running
+                    or self.state.hr_sensor_reported is enabled
+                    or (answered and self.state.hr_sensor_reported is None)
+                ):
+                    return
+        raise _error("heart_rate_unconfirmed")

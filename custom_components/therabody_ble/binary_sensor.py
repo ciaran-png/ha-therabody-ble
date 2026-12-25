@@ -28,9 +28,9 @@ class SmartGogglesBinarySensorDescription(BinarySensorEntityDescription):
 
 
 def _running_attributes(state: SmartGogglesState) -> dict[str, Any]:
-    """The length of a session started here, or what was last known of a lost one."""
-    if state.is_running and state.session_minutes is not None:
-        return {"session_minutes": state.session_minutes}
+    """The length that was sent, which the mask cannot confirm, or what a lost one last was."""
+    if state.is_running and state.sent_minutes is not None:
+        return {"sent_minutes": state.sent_minutes}
     if state.is_running is None and state.last_known_running:
         return {"last_known": "running"}
     return {}
