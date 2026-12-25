@@ -445,6 +445,11 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 self.async_set_updated_data(self.state)
             if bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True):
                 self._maybe_poll(woke_up=woke_up)
+            elif (
+                self.state.is_running is not None or self.state.is_charging is not None
+            ) and time.monotonic() - self._last_sync_mono > PRESENCE_TIMEOUT_SECONDS:
+                # Heard only by proxies that cannot connect, so nothing refreshes this.
+                self._status_unread()
             return
 
         if self.state.in_range:

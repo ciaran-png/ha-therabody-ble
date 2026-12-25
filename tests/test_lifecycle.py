@@ -14,6 +14,7 @@ from custom_components.therabody_ble.models import SmartGogglesState
 
 from .conftest import GOGGLES_ADDRESS, FakeBluetooth, make_service_info, setup_goggles
 from .fake_goggles import CONTROL, STATUS, UNLOCK, UPLOAD, FakeGogglesGattClient
+from .test_entities import state_of
 
 pytestmark = pytest.mark.usefixtures("patched_connect", "fast")
 
@@ -149,6 +150,33 @@ async def test_running_state_that_cannot_be_read_again_becomes_unknown(
     coordinator._last_sync_mono = time.monotonic() - 130
     await coordinator._async_tick(None)
     assert coordinator.state.in_range is True and coordinator.state.is_running is None
+
+
+@pytest.mark.parametrize("charging", [0, 1])
+async def test_idle_or_charging_mask_heard_only_by_a_listening_proxy_becomes_unknown(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient, charging: int
+) -> None:
+    client.preset_pos, client.charging = 0, charging
+    coordinator = (await setup_goggles(hass, fake_bt)).runtime_data
+    await coordinator._async_disconnect()
+    fake_bt.ble_device = None
+    fake_bt.advertise(make_service_info(connectable=False))
+    # A short gap proves nothing.
+    await coordinator._async_tick(None)
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "off"
+    assert state_of(hass, "binary_sensor", "charging").state == ("on" if charging else "off")
+
+    coordinator._last_sync_mono = time.monotonic() - 130
+    await coordinator._async_tick(None)
+    assert state_of(hass, "binary_sensor", "in_bluetooth_range").state == "on"
+    for domain, key in (
+        ("binary_sensor", "treatment_running"),
+        ("binary_sensor", "charging"),
+        ("sensor", "chamber_state"),
+        ("sensor", "error"),
+        ("sensor", "elapsed_time"),
+    ):
+        assert state_of(hass, domain, key).state == "unknown", key
 
 
 async def test_failed_reads_wait_longer_each_time(

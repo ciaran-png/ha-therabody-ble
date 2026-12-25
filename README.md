@@ -39,7 +39,7 @@ The mask is worn over the eyes. Follow the manufacturer's manual and its warning
 - **What Home Assistant can command.** Heat (off, 37, 40 or 43 °C), vibration, the compression pattern of the chosen mode, the session length (1 to 30 minutes), the heart rate sensor, and start and stop. Anyone who can use your dashboard, and any automation, can do the same.
 - **Settings changed during a treatment are normally sent to the mask at once,** without pressing Start or Apply. Some are only saved, with an error, for example a higher heat in a treatment that was started on the mask. See [During a treatment](#during-a-treatment). Changing a setting while no treatment runs only saves it: only **Start session** starts one. While Home Assistant hears the mask, it connects first to check, even if the mask was idle when it was last read.
 - **Use the power button on the mask as the fallback.** Press it whenever Home Assistant shows an error or cannot reach the mask, and check that the mask has stopped.
-- **The state can be unknown.** If contact is lost during a treatment, Home Assistant shows unknown. Unknown does not mean stopped. A mask that was idle when it was last read stays "not running", even if a treatment was started on the mask since.
+- **The state can be unknown.** If contact is lost during a treatment, Home Assistant shows unknown. Unknown does not mean stopped. A mask that was idle when it was last read stays "not running" until it is read again, which takes up to about 5 minutes near an adapter or proxy that can connect, or until Home Assistant finds that it cannot be read. If it goes out of range first, it stays "not running", even if a treatment was started on the mask since.
 - **Home Assistant has no cut-off of its own.** It sends the session length to the mask and leaves the timing to it. Restarting Home Assistant, or reloading, disabling or removing the integration, does not send a stop. Press **Stop session** or the power button first.
 
 The start, stop and state handling was reworked after version 0.1.0. These changes are covered by automated tests against a simulated mask and have not been re-verified on hardware. The [protocol notes](docs/protocol-spec.md#4-session-behaviour) list what is still open.
@@ -121,7 +121,7 @@ Entity ids end in the entity's name and, unless you rename the device, contain t
 
 ### When the state is unknown
 
-**Treatment running**, **Charging**, **Compression chamber**, **Device status** and **Elapsed time** are unknown until the mask has been read for the first time, and again after contact is lost or when the mask is heard but cannot be read. If a treatment was running when contact was lost, **Treatment running** has the attribute `last_known: running`.
+**Treatment running**, **Charging**, **Compression chamber**, **Device status** and **Elapsed time** are unknown until the mask has been read for the first time, and again after contact is lost or when the mask is heard but cannot be read. If only proxies that do not allow active connections hear it, that is about 2 minutes after the last reading. If a treatment was running when contact was lost, **Treatment running** has the attribute `last_known: running`.
 
 A mask that was idle when it was last read and then goes out of range stays "not running". Battery, **Last seen** and **Nearest receiver** keep their last value.
 
@@ -200,7 +200,7 @@ automation:
 
 - **Not discovered.** Close the Therabody app on every phone that uses the mask, turn the mask on with its power button, and move it closer to an adapter or a proxy that allows active connections. Then choose **Add integration**, which listens for 45 seconds.
 - **Out of range most of the time.** That is normal. The goggles only use Bluetooth while they are powered on. Turned off, they send nothing, so Home Assistant cannot see them until you press the power button.
-- **Proxies.** An ESPHome Bluetooth proxy needs active connections turned on (`bluetooth_proxy:` with `active: true`). A proxy that only listens can show the mask but cannot control it.
+- **Proxies.** An ESPHome Bluetooth proxy needs active connections turned on (`bluetooth_proxy:` with `active: true`). A proxy that only listens can show that the mask is in range, but cannot read or control it.
 - **Cannot connect.** The mask may be off, out of range, heard only by a proxy that cannot connect, or connected to a phone. Move it closer to an adapter or proxy and close the Therabody app. If a treatment is running, press the power button on the mask and check that it has stopped.
 - **Short connections.** Home Assistant connects when the mask turns on, when you change a setting, and again about every 5 minutes while it stays on, and lets go after about 45 seconds of no use. A treatment started on the mask between two connections can therefore take up to about 5 minutes to show. During a treatment or while charging, Home Assistant stays connected, so no phone can connect. To free the mask then, disable the integration under **Settings > Devices and services**. This does not stop a treatment.
 - **Filing an issue.** Open the integration, choose the three-dot menu and **Download diagnostics**, and attach the file. Hardware addresses, receiver and room names and heart rate are removed from it. For connection problems, also turn on debug logging and attach the log:
