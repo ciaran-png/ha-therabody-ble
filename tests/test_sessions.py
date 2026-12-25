@@ -6,10 +6,12 @@ import time
 from typing import Any
 
 from bleak.exc import BleakError
+from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
+from custom_components.therabody_ble.const import PRESENCE_TIMEOUT_SECONDS
 from custom_components.therabody_ble.coordinator import SmartGogglesCoordinator
 
 from .conftest import FakeBluetooth, setup_goggles
@@ -224,6 +226,62 @@ async def test_change_for_a_mask_that_is_heard_but_cannot_be_read_is_an_error(
     await settle(hass)
     assert client.frames(UPLOAD, CONTROL) == []
     assert read_idle.state.selected_heat == "off"
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "unknown"
+
+
+def _unheard(coordinator: Any, fake_bt: FakeBluetooth) -> None:
+    """The last advert is older than the two minutes that count as heard."""
+    fake_bt.heard.clear()
+    coordinator._last_mono_seen = bluetooth.MONOTONIC_TIME() - PRESENCE_TIMEOUT_SECONDS - 10
+
+
+async def test_change_just_after_an_idle_mask_was_switched_off_is_an_error_and_stays_unknown(
+    hass: HomeAssistant, read_idle: Any, fake_bt: FakeBluetooth, patched_connect: Any
+) -> None:
+    await read_idle._async_disconnect()
+    patched_connect.side_effect = BleakError("gone")
+    calls = patched_connect.call_count
+    with pytest.raises(HomeAssistantError, match="could not be sent"):
+        await call(hass, "select", "select_option", "heat_level", option="high")
+    assert patched_connect.call_count == calls + 1
+    _unheard(read_idle, fake_bt)
+    await read_idle._async_tick(None)
+    assert state_of(hass, "binary_sensor", "in_bluetooth_range").state == "off"
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "unknown"
+
+
+async def test_treatment_started_by_a_phone_goes_unnoticed_once_the_mask_is_not_heard(
+    hass: HomeAssistant,
+    read_idle: Any,
+    client: FakeGogglesGattClient,
+    fake_bt: FakeBluetooth,
+    patched_connect: Any,
+) -> None:
+    """A known limit, described in the README. It looks the same as a mask that is off."""
+    await read_idle._async_disconnect()
+    client.preset_pos, client.heat_celsius = 3, 43
+    patched_connect.side_effect = BleakError("busy")
+    _unheard(read_idle, fake_bt)
+    await read_idle._async_tick(None)
+    calls = patched_connect.call_count
+    await call(hass, "select", "select_option", "heat_level", option="off")
+    assert patched_connect.call_count == calls and client.heat_celsius == 43
+    assert state_of(hass, "select", "heat_level").state == "off"
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "off"
+
+
+async def test_change_for_a_running_mask_that_is_not_heard_any_more_is_an_error(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    fake_bt.ble_device = None
+    client.drop_link()
+    await settle(hass)
+    _unheard(goggles, fake_bt)
+    await goggles._async_tick(None)
+    assert goggles.state.in_range is False
+    for setter, value in SETTERS:
+        with pytest.raises(HomeAssistantError, match="could not be sent"):
+            await getattr(goggles, setter)(value)
     assert state_of(hass, "binary_sensor", "treatment_running").state == "unknown"
 
 
@@ -1770,6 +1828,37 @@ async def test_switch_replaced_while_it_is_checked_is_not_an_error(
     await first
     assert client.frames(HEART_RATE) == [HEART_RATE_OFF, HEART_RATE_ON]
     assert goggles.state.hr_sensor_shown is True
+
+
+async def _check_the_switch(goggles: Any, client: FakeGogglesGattClient) -> asyncio.Task[None]:
+    """Turn the sensor off on a mask that ignores it, and return while that is checked."""
+    _stuck_sensor(client, 2)
+    switch = asyncio.create_task(goggles.async_set_hr_enabled(False))
+    while not client.frames(HEART_RATE):
+        await asyncio.sleep(0)
+    await asyncio.sleep(0.03)
+    assert not switch.done()
+    return switch
+
+
+async def test_link_lost_while_the_switch_is_checked_is_not_an_error(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    switch = await _check_the_switch(goggles, client)
+    fake_bt.ble_device = None
+    client.drop_link()
+    await switch  # The choice is sent again after the reconnect.
+    assert goggles.state.hr_sensor_enabled is False
+    await settle(hass)
+
+
+async def test_unload_while_the_switch_is_checked_is_an_error(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    switch = await _check_the_switch(goggles, client)
+    await hass.config_entries.async_unload(goggles.config_entry.entry_id)
+    with pytest.raises(HomeAssistantError, match="shutting down"):
+        await switch
 
 
 async def test_switch_used_after_contact_was_lost_is_an_error(
