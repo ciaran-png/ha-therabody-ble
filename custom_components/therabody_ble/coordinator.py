@@ -262,7 +262,6 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._session_sent_mono: float | None = None
         self._session_deadline: float | None = None
         self._last_heart_rate_mono: float = 0.0
-        self._reported_heart_rate_on: bool | None = None
         self._heart_rate_corrected = False
         self._unlisted_chambers: set[int] = set()
 
@@ -602,7 +601,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self.state.is_running = decoded.is_running
             self.state.last_known_running = decoded.is_running
 
-            self._reported_heart_rate_on = decoded.is_hr_enabled
+            self.state.hr_sensor_reported = decoded.is_hr_enabled if decoded.is_running else None
             if decoded.is_running:
                 self._last_activity_mono = now_mono
                 self._note_running(decoded, now_mono)
@@ -1283,7 +1282,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if (
             self.state.is_running
             and not self._heart_rate_corrected
-            and self._reported_heart_rate_on is not self.state.hr_sensor_enabled
+            and self.state.hr_sensor_reported is not self.state.hr_sensor_enabled
         ):
             self._heart_rate_corrected = True
             await self._async_write(client, build_ppg_control_frame(self.state.hr_sensor_enabled))
@@ -1296,6 +1295,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         self._save_soon()
         self.async_set_updated_data(self.state)
         if not self.state.is_running:
+            if self.state.last_known_running:
+                raise _error("heart_rate_not_sent")  # Contact was lost during a treatment.
             return
         async with self._lock:
             self._raise_if_unloaded()
@@ -1308,3 +1309,33 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 await self._async_write(client, build_ppg_control_frame(enabled))
             except _BLE_ERRORS as err:
                 raise _error("heart_rate_not_sent") from err
+        await self._async_confirm_heart_rate_sensor(enabled, generation)
+
+    async def _async_confirm_heart_rate_sensor(self, enabled: bool, generation: int) -> None:
+        """Raise if the running mask does not report the sensor as the switch was set.
+
+        Its reports may lag behind, so it is asked for a while. The lock is free between
+        two questions, so that a stop or a lower heat does not have to wait for this.
+        """
+        for poll in range(round(_REPORT_LAG_SECONDS / _SETTINGS_POLL_SECONDS)):
+            if poll:
+                await asyncio.sleep(_SETTINGS_POLL_SECONDS)
+            async with self._lock:
+                self._raise_if_unloaded()
+                if generation != self._generation or self.state.hr_sensor_enabled is not enabled:
+                    return  # Stop turns the sensor off, and a newer choice is checked itself.
+                client = self._client
+                if client is None or not client.is_connected:
+                    return  # Sent again after the reconnect.
+                try:
+                    await self._async_read_status(client)
+                except _BLE_ERRORS as err:
+                    raise _error("heart_rate_unconfirmed") from err
+                self._raise_if_unloaded()
+                if (
+                    generation != self._generation
+                    or not self.state.is_running
+                    or self.state.hr_sensor_reported is enabled
+                ):
+                    return
+        raise _error("heart_rate_unconfirmed")

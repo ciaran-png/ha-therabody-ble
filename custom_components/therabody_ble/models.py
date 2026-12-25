@@ -43,6 +43,8 @@ class SmartGogglesState:
     reported: dict[str, str] = field(default_factory=dict)
     pending: dict[str, str] = field(default_factory=dict)
     hr_sensor_enabled: bool = True
+    # What a running mask last said about the sensor. None while idle or if it does not say.
+    hr_sensor_reported: bool | None = None
     heat_temperature: int | None = None
     elapsed_seconds: int | None = None
     active_chamber: int | None = None
@@ -64,6 +66,13 @@ class SmartGogglesState:
         if self.is_running and setting in self.reported:
             return self.reported[setting]
         return getattr(self, f"selected_{setting}")
+
+    @property
+    def hr_sensor_shown(self) -> bool:
+        """The heart rate sensor to show: as the mask reports it, else as chosen."""
+        if self.hr_sensor_reported is not None:
+            return self.hr_sensor_reported
+        return self.hr_sensor_enabled
 
     def to_store_dict(self) -> dict[str, Any]:
         """Serialize fields persisted across Home Assistant restarts."""

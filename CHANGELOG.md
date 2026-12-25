@@ -15,7 +15,7 @@ These changes are covered by automated tests against a simulated mask. They have
 - **Unknown instead of off.** Treatment running, Charging, Compression chamber, Device status and Elapsed time are unknown until the mask has been read, and after contact is lost. A mask that was idle when it was last read stays "not running" when it goes out of range. If it is still heard, but only by proxies that cannot connect, these states become unknown about 2 minutes after the last reading, also for an idle or a charging mask.
 - **Your settings stay yours.** A session started on the mask shows its own mode, heat and vibration while it runs, and no longer replaces the saved ones.
 - Refresh status is an error when the mask does not answer. Lost reads are repeated after seconds, with longer waits when they keep failing.
-- The heart rate sensor on the mask follows its switch, off included.
+- The heart rate sensor on the mask follows its switch, off included. During a treatment the switch shows what the mask reports about the sensor instead of what was asked for, and using it is an error if the mask does not report the change within about 10 seconds or contact was lost.
 - Card: Stop can be pressed whenever a treatment is running or its state is unknown, also while a start is connecting. The session length is shown only for sessions started from Home Assistant.
 - Diagnostics no longer contain the hardware address of a mask that was added before its name was received.
 - The setup texts say to close the Therabody app.

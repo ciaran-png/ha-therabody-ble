@@ -141,6 +141,9 @@ def test_decode_status_and_hr() -> None:
     assert rep.is_running is True and rep.active_mode == MODE_SMART_RELAX
     assert rep.vibration_mode == VIB_PULSE
     assert rep.is_hr_enabled is True
+    # The last byte is optional. Without it nothing is known about the sensor.
+    short = decode_notification(_rx(0x03, st_payload[:-1]))
+    assert isinstance(short, StatusReport) and short.is_hr_enabled is None
 
     hr_payload = bytearray(80)
     hr_payload[65] = 68  # raw[69] = header(4) + 65

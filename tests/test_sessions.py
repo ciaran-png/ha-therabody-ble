@@ -1638,6 +1638,117 @@ async def test_start_with_the_switch_off_turns_the_sensor_off(
     assert client.frames(HEART_RATE) == [HEART_RATE_OFF]
 
 
+def _stuck_sensor(client: FakeGogglesGattClient, value: int) -> None:
+    """The mask takes the frames and keeps the sensor as it is."""
+    client.heart_rate_byte = value
+
+    def _on_write(data: bytes) -> None:
+        if data[2] == STATUS:
+            client.heart_rate_byte = value
+
+    client.on_write = _on_write
+
+
+@pytest.mark.parametrize(
+    ("service", "stuck", "shown"), [("turn_off", 2, "on"), ("turn_on", 1, "off")]
+)
+async def test_switch_that_the_mask_ignores_is_an_error_and_shows_its_report(
+    hass: HomeAssistant,
+    goggles: Any,
+    client: FakeGogglesGattClient,
+    service: str,
+    stuck: int,
+    shown: str,
+) -> None:
+    _stuck_sensor(client, stuck)
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await call(hass, "switch", service, "heart_rate_sensor")
+    assert goggles.state.hr_sensor_enabled is (service == "turn_on")  # Saved.
+    assert state_of(hass, "switch", "heart_rate_sensor").state == shown
+    sent = len(client.frames(HEART_RATE))
+    for _tick in range(4):
+        await goggles._async_tick(None)
+    assert len(client.frames(HEART_RATE)) == sent + 1  # The one correction per session.
+    assert state_of(hass, "switch", "heart_rate_sensor").state == shown
+    # Once the treatment is over, the switch shows the choice for the next one.
+    client.preset_pos = 0
+    await goggles.async_refresh_telemetry(keep_open=True)
+    assert state_of(hass, "switch", "heart_rate_sensor").state == service.removeprefix("turn_")
+
+
+async def test_switch_waits_for_a_report_that_lags_behind(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    polls = 0
+
+    def _on_write(data: bytes) -> None:
+        nonlocal polls
+        if data[2] == STATUS:
+            polls += 1
+            client.heart_rate_byte = 2 if polls < 4 else 1
+
+    client.on_write = _on_write
+    await call(hass, "switch", "turn_off", "heart_rate_sensor")
+    assert polls == 4
+    assert state_of(hass, "switch", "heart_rate_sensor").state == "off"
+
+
+@pytest.mark.parametrize("cut_short", ["silent", "write fails"])
+async def test_switch_without_an_answer_is_an_error(
+    goggles: Any, client: FakeGogglesGattClient, cut_short: str
+) -> None:
+    if cut_short == "silent":
+        client.silent = True
+    else:
+        client.fail_writes = {STATUS: 1}
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await goggles.async_set_hr_enabled(False)
+    assert goggles.state.hr_sensor_shown is True
+
+
+async def test_stop_and_lower_heat_do_not_wait_for_the_sensor_to_be_confirmed(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    _stuck_sensor(client, 2)
+    switch = asyncio.create_task(goggles.async_set_hr_enabled(False))
+    while not client.frames(HEART_RATE):
+        await asyncio.sleep(0)
+    await goggles.async_set_heat("off")
+    assert client.heat_celsius == 0 and not switch.done()
+    await goggles.async_stop_session()
+    assert client.running is False and not switch.done()
+    await switch  # The stop turned the sensor off, so there is nothing left to confirm.
+
+
+async def test_switch_replaced_while_it_is_checked_is_not_an_error(
+    goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    _stuck_sensor(client, 2)
+    first = asyncio.create_task(goggles.async_set_hr_enabled(False))
+    while not client.frames(HEART_RATE):
+        await asyncio.sleep(0)
+    await goggles.async_set_hr_enabled(True)
+    await first
+    assert client.frames(HEART_RATE) == [HEART_RATE_OFF, HEART_RATE_ON]
+    assert goggles.state.hr_sensor_shown is True
+
+
+async def test_switch_used_after_contact_was_lost_is_an_error(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
+) -> None:
+    fake_bt.ble_device = None
+    client.drop_link()
+    await settle(hass)
+    fake_bt.heard.clear()
+    goggles._last_mono_seen = None
+    await goggles._async_tick(None)
+    assert goggles.state.is_running is None
+    with pytest.raises(HomeAssistantError, match="could not be sent"):
+        await call(hass, "switch", "turn_off", "heart_rate_sensor")
+    assert goggles.state.hr_sensor_enabled is False
+    assert state_of(hass, "switch", "heart_rate_sensor").state == "on"
+
+
 async def test_switch_that_cannot_be_sent_is_an_error(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:

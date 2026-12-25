@@ -52,7 +52,7 @@ Inbound frames are decoded only when `byte[0] == 0xBB` and the frame holds at le
    - `byte[13]`: Physical button press counter (`uint8`)
    - `byte[14]`: Active preset index (`0` = idle, `1` = SmartRelax, `2` = Focus, `3` = Sleep). Any value other than `0` counts as running. The mode is read from the low 7 bits (`byte[14] & 0x7F`); what the high bit means is not recorded
    - `byte[15..18]`: Motors `1..4` intensity/pattern (`0` = Off, `50` = Low, `90` = High, `254` = Pulse, `255` = Wave)
-   - `byte[19]` (optional): Optical HR sensor active (`2` = enabled)
+   - `byte[19]` (optional): Optical HR sensor active (`2` = enabled, anything else is read as off). The switch shows this during a treatment. Which values the mask uses here, and how soon they follow `0x21`, is not recorded. In a frame without this byte the sensor counts as unknown
 
    Fault codes in `byte[6]`. The integration refuses to start a treatment while a code that names the heater or the battery is reported. Stop is never refused.
 
@@ -101,6 +101,7 @@ What the integration does was tested with a simulated mask only. What the mask d
 |---|---|---|
 | Start | Reads the status, sends `0x08`, `0x02` (enable) and `0x21`, then needs a status with `byte[14] != 0` | Not recorded: how long it takes to report a running preset |
 | Setting changed while the mask is heard | Reads the status, also when the last one said idle. If it cannot be read, nothing is sent. If a preset is active, sends `0x08`, `0x02` (enable) and `0x21` again. A changed mode, heat or vibration carries the whole minutes left as `duration_min`, a changed duration the full value. With less than a minute left, or for a session of unknown length (started on the mask, or before Home Assistant restarted), only a lower heat or vibration off is sent, with `1`. Then the reported mode, heat and vibration are compared with what was sent, for up to ten more polls | Not recorded: whether this restarts its timer and `byte[10..11]`, and how soon the status carries the new values |
+| Heart rate sensor switched during a treatment | Sends `0x21`, then asks for the status up to ten times until `byte[19]` matches. If it never does, that is an error, and the frame is sent once more | Not recorded: whether and how soon `byte[19]` follows |
 | Stop | Sends `0x02` (disable) first, then `0x21` off, then needs a status with `byte[14] == 0`. Up to three attempts. If none is confirmed, changed settings are not sent until a status with `byte[14] == 0` or a new start | Not recorded: what a stop for a mode other than the running one does |
 | Session length reached | Nothing. There is no timer in Home Assistant that sends a stop | Inferred: ends by itself after `duration_min` |
 | Link lost during a treatment | Reconnects to read the status, sends no start or stop, and shows unknown if the mask cannot be read for about 2 minutes | Inferred: keeps running on its own timer |

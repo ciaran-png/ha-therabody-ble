@@ -91,7 +91,7 @@ Copy `custom_components/therabody_ble` into your Home Assistant `config/custom_c
 | Button | Start session | Starts a treatment with the selected mode, heat, vibration and duration. While one runs, sends the settings on screen again with the full duration, and with them any choice the mask has not taken yet |
 | Button | Stop session | Stops the treatment. Succeeds only when the mask reports that it is idle, otherwise it is an error |
 | Button | Refresh status | Connects and reads battery and status. An error if the mask does not answer |
-| Switch | Heart rate sensor | Turns the optical heart rate sensor on or off for treatments, including a running one |
+| Switch | Heart rate sensor | Turns the optical heart rate sensor on or off for treatments, including a running one. While a treatment runs, the switch shows what the mask reports, and it is an error if the mask does not report the change within about 10 seconds |
 | Binary sensor | Charging | On while the mask reports that it charges |
 | Binary sensor | In Bluetooth range | On while Home Assistant hears the mask, off after about 2 minutes without it |
 | Binary sensor | Treatment running | On while the mask reports a running treatment, off when it reports idle, otherwise unknown (see below) |
