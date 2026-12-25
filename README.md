@@ -91,7 +91,7 @@ Copy `custom_components/therabody_ble` into your Home Assistant `config/custom_c
 | Button | Start session | Starts a treatment with the selected mode, heat, vibration and duration. While one runs, sends the settings on screen again with the full duration, and with them any choice the mask has not taken yet |
 | Button | Stop session | Stops the treatment. Succeeds only when the mask reports that it is idle, otherwise it is an error |
 | Button | Refresh status | Connects and reads battery and status. An error if the mask does not answer |
-| Switch | Heart rate sensor | Turns the optical heart rate sensor on or off for treatments, including a running one. While a treatment runs, the switch shows what the mask reports, and it is an error if the mask does not report the change within about 10 seconds |
+| Switch | Heart rate sensor | Turns the optical heart rate sensor on or off for treatments, including a running one. While a treatment runs, the switch shows what the mask reports, and it is an error if the mask does not report the change within about 10 seconds. If the reports of a mask leave the sensor out, the switch shows your choice, unchecked |
 | Binary sensor | Charging | On while the mask reports that it charges |
 | Binary sensor | In Bluetooth range | On while Home Assistant hears the mask, off after about 2 minutes without it |
 | Binary sensor | Treatment running | On while the mask reports a running treatment, off when it reports idle, otherwise unknown (see below) |
@@ -121,7 +121,7 @@ Entity ids end in the entity's name and, unless you rename the device, contain t
 
 ### When the state is unknown
 
-**Treatment running**, **Charging**, **Compression chamber**, **Device status** and **Elapsed time** are unknown until the mask has been read for the first time, and again after contact is lost or when the mask is heard but cannot be read. If only proxies that do not allow active connections hear it, that is about 2 minutes after the last reading. If a treatment was running when contact was lost, **Treatment running** has the attribute `last_known: running`, and **Heat** shows the higher of the last reported heat and your own choice until the mask has been read again.
+**Treatment running**, **Charging**, **Compression chamber**, **Device status** and **Elapsed time** are unknown until the mask has been read for the first time, and again after contact is lost or when the mask is heard but cannot be read. If only proxies that do not allow active connections hear it, that is about 2 minutes after the last reading. If a treatment was running when contact was lost, **Treatment running** has the attribute `last_known: running`, and **Heat** shows the higher of the last reported heat and your own choice until the mask has been read again. The **Heart rate sensor** switch then keeps what the mask last reported, and using it saves your choice with an error.
 
 A mask that was idle when it was last read and then goes out of range stays "not running". Battery, **Last seen** and **Nearest receiver** keep their last value.
 

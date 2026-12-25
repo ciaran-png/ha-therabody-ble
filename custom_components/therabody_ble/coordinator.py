@@ -1315,7 +1315,8 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         """Raise if the running mask does not report the sensor as the switch was set.
 
         Its reports may lag behind, so it is asked for a while. The lock is free between
-        two questions, so that a stop or a lower heat does not have to wait for this.
+        two questions, so that a stop or a lower heat does not have to wait for this. A
+        mask whose reports leave the sensor out cannot confirm it, which is not an error.
         """
         for poll in range(round(_REPORT_LAG_SECONDS / _SETTINGS_POLL_SECONDS)):
             if poll:
@@ -1328,7 +1329,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 if client is None or not client.is_connected:
                     return  # Sent again after the reconnect.
                 try:
-                    await self._async_read_status(client)
+                    answered = await self._async_read_status(client)
                 except _BLE_ERRORS as err:
                     raise _error("heart_rate_unconfirmed") from err
                 self._raise_if_unloaded()
@@ -1336,6 +1337,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                     generation != self._generation
                     or not self.state.is_running
                     or self.state.hr_sensor_reported is enabled
+                    or (answered and self.state.hr_sensor_reported is None)
                 ):
                     return
         raise _error("heart_rate_unconfirmed")

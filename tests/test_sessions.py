@@ -1736,6 +1736,15 @@ async def test_switch_without_an_answer_is_an_error(
     assert goggles.state.hr_sensor_shown is True
 
 
+async def test_switch_shows_the_choice_for_a_mask_that_does_not_report_the_sensor(
+    hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient
+) -> None:
+    client.heart_rate_byte = None
+    await call(hass, "switch", "turn_off", "heart_rate_sensor")
+    assert client.frames(HEART_RATE) == [HEART_RATE_OFF]
+    assert state_of(hass, "switch", "heart_rate_sensor").state == "off"
+
+
 async def test_stop_and_lower_heat_do_not_wait_for_the_sensor_to_be_confirmed(
     goggles: Any, client: FakeGogglesGattClient
 ) -> None:

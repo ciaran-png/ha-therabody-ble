@@ -52,7 +52,7 @@ Inbound frames are decoded only when `byte[0] == 0xBB` and the frame holds at le
    - `byte[13]`: Physical button press counter (`uint8`)
    - `byte[14]`: Active preset index (`0` = idle, `1` = SmartRelax, `2` = Focus, `3` = Sleep). Any value other than `0` counts as running. The mode is read from the low 7 bits (`byte[14] & 0x7F`); what the high bit means is not recorded
    - `byte[15..18]`: Motors `1..4` intensity/pattern (`0` = Off, `50` = Low, `90` = High, `254` = Pulse, `255` = Wave)
-   - `byte[19]` (optional): Optical HR sensor active (`2` = enabled, anything else is read as off). The switch shows this during a treatment. Which values the mask uses here, and how soon they follow `0x21`, is not recorded. In a frame without this byte the sensor counts as unknown
+   - `byte[19]` (optional): Optical HR sensor active (`2` = enabled, anything else is read as off). The switch shows this during a treatment. Which values the mask uses here, and how soon they follow `0x21`, is not recorded. In a frame without this byte the sensor counts as unknown, and the switch is not checked
 
    Fault codes in `byte[6]`. The integration refuses to start a treatment while a code that names the heater or the battery is reported. Stop is never refused.
 
