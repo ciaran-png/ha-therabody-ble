@@ -48,7 +48,7 @@ The start, stop and state handling was reworked after version 0.1.0. These chang
 
 - **No cloud, no account, no pairing key.** Talks to the mask over local Bluetooth Low Energy (`0xFFE0`).
 - **Full treatment control.** Choose mode (`SmartRelax`, `Focus`, `Sleep`), heat (`Off`, `Low 37 C`, `Medium 40 C`, `High 43 C`), vibration (`Off`, `Low`, `High`, `Wave`, `Pulse`) and duration (`1` to `30` minutes), then start or stop from Home Assistant.
-- **Start and stop are confirmed.** Each succeeds only when the mask reports that it is running or idle. Otherwise you get an error.
+- **Start and stop are confirmed.** Each succeeds only when the mask reports that it is running or idle. Otherwise you get an error. The session length is not confirmed, because the mask does not report one.
 - **Works alongside the mask's own buttons.** While connected, button presses show in Home Assistant within about 15 seconds.
 - **Live status sensors.** Battery, charging, optical heart rate (`bpm`), heater target, compression chamber, elapsed time, a button press counter, and the nearest Bluetooth receiver with its room.
 - **Bundled dashboard card.** `custom:therabody-goggles-card` ships inside the integration, with no separate download.
@@ -87,7 +87,7 @@ Copy `custom_components/therabody_ble` into your Home Assistant `config/custom_c
 | Select | Mode | SmartRelax, Focus or Sleep. Sent while a treatment runs, within the limits [below](#during-a-treatment) |
 | Select | Heat | Off, Low, Medium or High. Sent while a treatment runs, within the limits [below](#during-a-treatment) |
 | Select | Vibration | Off, Low, High, Wave or Pulse. Sent while a treatment runs, within the limits [below](#during-a-treatment) |
-| Number | Session duration | 1 to 30 minutes. Changing it while a treatment runs sends that full duration to the mask |
+| Number | Session duration | 1 to 30 minutes. Changing it while a treatment runs sends that full duration to the mask. The mask does not report a length, so Home Assistant cannot tell whether the mask took it over |
 | Button | Start session | Starts a treatment with the selected mode, heat, vibration and duration. While one runs, sends the settings on screen again with the full duration, and with them any choice the mask has not taken yet |
 | Button | Stop session | Stops the treatment. Succeeds only when the mask reports that it is idle, otherwise it is an error |
 | Button | Refresh status | Connects and reads battery and status. An error if the mask does not answer |
@@ -111,7 +111,7 @@ Entity ids end in the entity's name and, unless you rename the device, contain t
 ### During a treatment
 
 - **A changed setting is checked first.** Home Assistant reads the mask's status and sends the change only if a treatment is running. This also happens when the mask was idle at the last reading, because a treatment may have been started on it since. If the mask is idle, the change is saved for the next start. If the mask is heard but cannot be read, for example because a phone is connected to it, the change is saved, you get an error, and **Treatment running** is unknown or stays on. A select can then show your choice although the mask runs something else. If the mask is off or out of range and was not running when it was last read, the change is only saved. A saved change goes out with your next change or start, with one exception for a choice that would turn something up, described below.
-- **It is checked afterwards too.** If the mask still reports another mode, heat or vibration after about 10 seconds, you get an error and the select shows what the mask reports.
+- **It is checked afterwards too.** If the mask still reports another mode, heat or vibration after about 10 seconds, you get an error and the select shows what the mask reports. The session length cannot be checked: if the mask misses a new duration, it keeps its earlier one and you get no error. The attribute `sent_minutes` of **Treatment running** and the card show the minutes that were last sent, not what the mask is set to.
 - **The latest choice counts.** A setting changed while a start is connecting, or while another change is being sent, is still sent. A choice you have replaced is not sent any more.
 - **A changed mode, heat or vibration is sent with the whole minutes that are left.** With less than a minute left it is not sent and you get an error. The exception is turning something down (a lower heat, or vibration off): that is still sent, with one minute, the shortest time the mask can be given. A saved choice that would turn something up is not sent along with it. Turning something down this way is the only case in which a changed mode, heat or vibration can add time, and it is less than a minute each time.
 - **Treatments started on the mask** show their own mode, heat and vibration while they run. Afterwards the selects return to your own choices, and **Start session** uses those. The mask does not report a session length, so Home Assistant does not know how much time is left. It therefore sends only a lower heat or vibration off, with one minute, so the treatment may end soon after. Any other mode, heat or vibration is saved with an error. To use it, press **Start session** (**Apply** on the card) or change **Session duration**, which both send a full duration. The same goes for a treatment that was running when Home Assistant restarted.
@@ -149,7 +149,7 @@ layout: full          # or compact, which hides the mode, heat and vibration pic
 Notes:
 - The mode, heat and vibration pickers send at once while a treatment runs, within the limits [described above](#during-a-treatment). **Apply** sends everything again with the full duration.
 - **Stop** shows while a treatment runs or its state is unknown, and while a start is connecting.
-- The total time shows only for sessions sent from Home Assistant, because the mask does not report a session length.
+- After the elapsed time, the card shows the minutes that were last sent, for example `15 min sent`, and only for sessions sent from Home Assistant. The mask does not report a session length, so this is not a confirmed end time. After a changed mode, heat or vibration it is the time that was left then.
 - The card follows your theme, light and dark.
 - If a page was open before the install, refresh it once. "Configuration error" where the card should be means the same thing. In the phone app, close the app fully and open it again.
 - If the card says the device was not found, the mask was removed or added again. Edit the card and pick it again.

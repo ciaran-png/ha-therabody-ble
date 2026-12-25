@@ -80,7 +80,7 @@ const sent = (calls) => calls.map((c) => [c.service, c.id, c.option].filter(Bool
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const out = {};
-const on = ["on", { session_minutes: 15 }];
+const on = ["on", { sent_minutes: 15 }];
 out.running = look(make({ running: on, in_range: "on", elapsed: "720", duration: "5" }).card);
 out.maskStarted = look(make({ running: "on", in_range: "on", elapsed: "720", duration: "5" }).card);
 out.idle = look(make({ running: "off", in_range: "on" }).card);

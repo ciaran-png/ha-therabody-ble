@@ -32,8 +32,9 @@ class SmartGogglesState:
     is_running: bool | None = None
     # What the last status report said, kept while is_running is unknown.
     last_known_running: bool = False
-    # Minutes sent with the running session; None if it was not started from here.
-    session_minutes: int | None = None
+    # Minutes sent with the last start frame of the running session; None if none was sent
+    # from here. The mask does not report a length, so this never says that it took it over.
+    sent_minutes: int | None = None
     # What the user chose here, used by Start and saved.
     selected_mode: str = MODE_SLEEP
     selected_heat: str = HEAT_LOW

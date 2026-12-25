@@ -16,7 +16,8 @@ These changes are covered by automated tests against a simulated mask. They have
 - **Your settings stay yours.** A session started on the mask shows its own mode, heat and vibration while it runs, and no longer replaces the saved ones.
 - Refresh status is an error when the mask does not answer. Lost reads are repeated after seconds, with longer waits when they keep failing.
 - The heart rate sensor on the mask follows its switch, off included. During a treatment the switch shows what the mask reports about the sensor instead of what was asked for, and using it is an error if the mask does not report the change within about 10 seconds or contact was lost.
-- Card: Stop can be pressed whenever a treatment is running or its state is unknown, also while a start is connecting. The session length is shown only for sessions started from Home Assistant.
+- Card: Stop can be pressed whenever a treatment is running or its state is unknown, also while a start is connecting. For sessions sent from Home Assistant it shows the minutes that were last sent, marked as sent.
+- **The session length is not shown as confirmed.** The mask does not report one, so Home Assistant cannot tell whether a new length was taken over. The attribute `sent_minutes` of Treatment running holds what was last sent.
 - Diagnostics no longer contain the hardware address of a mask that was added before its name was received.
 - The setup texts say to close the Therabody app.
 - README: a safety section, what each state means, and corrected setup, entity and card notes. The protocol notes now mark what is verified, inferred or not recorded.

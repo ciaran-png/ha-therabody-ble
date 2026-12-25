@@ -649,12 +649,12 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._forget_session()
 
     def _note_session(self, minutes: int, sent: float, deadline: float) -> None:
-        self.state.session_minutes = minutes
+        self.state.sent_minutes = minutes
         self._session_sent_mono = sent
         self._session_deadline = deadline
 
     def _forget_session(self) -> None:
-        self.state.session_minutes = None
+        self.state.sent_minutes = None
         self._session_sent_mono = None
         self._session_deadline = None
 
