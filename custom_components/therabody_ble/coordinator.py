@@ -1139,8 +1139,9 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             and not self.state.last_known_running
             and not self._is_heard()
         ):
-            # Off or away, and not known to run: a choice for the next session. A mask that
-            # is heard is read first, because a treatment may have been started on it since.
+            # Not heard for a while and not known to run: a choice for the next session. It is
+            # off, away or held by a phone, which cannot be told apart. A mask that was heard
+            # lately is read first, because a treatment may have been started on it since.
             self._settle(setting)
             self.async_set_updated_data(self.state)
             return
