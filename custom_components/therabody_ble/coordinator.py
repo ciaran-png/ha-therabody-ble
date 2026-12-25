@@ -19,7 +19,8 @@ state and reconnects to read it again.
 
 Rules for a device that is worn over the eyes:
 - Only the Start button can start an idle mask. A changed setting is sent only after a
-  fresh status report, read under the same lock, says that a treatment is running.
+  fresh status report, read under the same lock, says that a treatment is running. An
+  earlier report of an idle mask does not count: the wearer may have started it since.
 - Stop outranks everything. It cancels whatever is queued before it and every setting
   change that arrives while it runs, and it succeeds only on a report that the mask is
   idle. A Start pressed while it runs waits for it and goes ahead only once that stop
@@ -388,6 +389,14 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         times = [t for t in (info.time if info else None, self._last_mono_seen) if t is not None]
         return max(times) if times else None
 
+    def _is_heard(self) -> bool:
+        """True if anything, a listening proxy included, heard the mask lately."""
+        last = self._last_heard()
+        return (
+            last is not None
+            and (bluetooth.MONOTONIC_TIME() - last) <= PRESENCE_TIMEOUT_SECONDS
+        )
+
     async def _async_tick(self, _now: dt.datetime) -> None:
         self._drop_stale_values()
         if self._client and self._client.is_connected:
@@ -429,9 +438,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             self._mark_unknown()
             self.async_set_updated_data(self.state)
 
-        last = self._last_heard()
-        alive = last is not None and (bluetooth.MONOTONIC_TIME() - last) <= PRESENCE_TIMEOUT_SECONDS
-        if alive:
+        if self._is_heard():
             woke_up = not self.state.in_range
             if woke_up:
                 self.state.in_range = True
@@ -1123,18 +1130,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         generation = self._generation
         setattr(self.state, f"selected_{setting}", value)
         self._save_soon()
-        if not self._starts_pending and (
-            self.state.is_running is False
-            or (
-                self.state.is_running is None
-                and not self.state.last_known_running
-                and bluetooth.async_ble_device_from_address(
-                    self.hass, self.address, connectable=True
-                )
-                is None
-            )
+        if (
+            not self._starts_pending
+            and not self.state.last_known_running
+            and not self._is_heard()
         ):
-            # Idle, or never read and out of reach: a choice for the next session.
+            # Off or away, and not known to run: a choice for the next session. A mask that
+            # is heard is read first, because a treatment may have been started on it since.
             self._settle(setting)
             self.async_set_updated_data(self.state)
             return
@@ -1179,6 +1181,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
             client = await self._async_ensure_connected()
         except HomeAssistantError as err:
             self._raise_if_unloaded()
+            self._status_unread()
             raise _error("change_not_sent") from err
         self._check_wanted(generation)
         if not await self._async_read_for_command(client, generation, "change_not_sent"):

@@ -5,6 +5,7 @@ import asyncio
 import time
 from typing import Any
 
+from bleak.exc import BleakError
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
@@ -167,6 +168,84 @@ async def test_setting_is_kept_but_not_sent_when_the_mask_does_not_answer(
         await getattr(goggles, setter)(value)
     assert client.frames(UPLOAD, CONTROL) == []
     assert getattr(goggles.state, setter.replace("async_set", "selected")) == value
+
+
+@pytest.fixture
+async def read_idle(goggles: Any, client: FakeGogglesGattClient) -> SmartGogglesCoordinator:
+    """The mask was idle when it was last read, and the link is still open."""
+    await _idle(goggles, client)
+    client.writes.clear()
+    return goggles
+
+
+@pytest.mark.parametrize("link_open", [True, False])
+async def test_heat_off_reaches_a_mask_that_was_started_after_the_last_read(
+    hass: HomeAssistant, read_idle: Any, client: FakeGogglesGattClient, link_open: bool
+) -> None:
+    if not link_open:
+        await read_idle._async_disconnect()
+    client.preset_pos, client.heat_celsius = 3, 43  # The wearer starts High on the mask.
+    await call(hass, "select", "select_option", "heat_level", option="off")
+    assert client.frames(UPLOAD) == [upload_frame("sleep", "off", "wave", 1)]
+    assert client.heat_celsius == 0
+    assert state_of(hass, "select", "heat_level").state == "off"
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "on"
+
+
+async def test_higher_heat_for_a_mask_started_after_the_last_read_is_not_shown_as_running(
+    hass: HomeAssistant, read_idle: Any, client: FakeGogglesGattClient
+) -> None:
+    client.preset_pos = 3
+    with pytest.raises(HomeAssistantError, match="how much time"):
+        await call(hass, "select", "select_option", "heat_level", option="high")
+    assert client.frames(UPLOAD, CONTROL) == []
+    assert state_of(hass, "select", "heat_level").state == "low"
+
+
+@pytest.mark.parametrize("problem", ["busy", "only a listening proxy", "silent"])
+async def test_change_for_a_mask_that_is_heard_but_cannot_be_read_is_an_error(
+    hass: HomeAssistant,
+    read_idle: Any,
+    client: FakeGogglesGattClient,
+    fake_bt: FakeBluetooth,
+    patched_connect: Any,
+    problem: str,
+) -> None:
+    await read_idle._async_disconnect()
+    client.preset_pos, client.heat_celsius = 3, 43
+    if problem == "busy":
+        patched_connect.side_effect = BleakError("busy")
+    elif problem == "silent":
+        client.silent = True
+    else:
+        fake_bt.ble_device = None
+    with pytest.raises(HomeAssistantError, match="could not be sent"):
+        await read_idle.async_set_heat("off")
+    await settle(hass)
+    assert client.frames(UPLOAD, CONTROL) == []
+    assert read_idle.state.selected_heat == "off"
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "unknown"
+
+
+@pytest.mark.parametrize("device_remembered", [True, False])
+async def test_change_for_an_idle_mask_that_is_off_is_only_saved(
+    read_idle: Any,
+    client: FakeGogglesGattClient,
+    fake_bt: FakeBluetooth,
+    patched_connect: Any,
+    device_remembered: bool,
+) -> None:
+    await read_idle._async_disconnect()
+    fake_bt.heard.clear()
+    read_idle._last_mono_seen = None
+    if not device_remembered:
+        fake_bt.ble_device = None
+    calls = patched_connect.call_count
+    for setter, value in SETTERS:
+        await getattr(read_idle, setter)(value)
+    assert client.frames() == [] and patched_connect.call_count == calls
+    assert read_idle.state.shown("heat") == "high"
+    assert read_idle.state.is_running is False
 
 
 @pytest.mark.parametrize(
