@@ -1507,6 +1507,36 @@ async def test_contact_lost_while_running_is_unknown_then_read_again(
     assert goggles.state.is_running is True
 
 
+@pytest.mark.parametrize(
+    ("celsius", "choice", "shown"), [(43, "off", "high"), (43, None, "high"), (37, "high", "high")]
+)
+async def test_heat_after_contact_was_lost_is_not_shown_lower_than_last_reported(
+    hass: HomeAssistant,
+    mask_started: Any,
+    client: FakeGogglesGattClient,
+    fake_bt: FakeBluetooth,
+    celsius: int,
+    choice: str | None,
+    shown: str,
+) -> None:
+    client.heat_celsius = celsius
+    await mask_started.async_refresh_telemetry(keep_open=True)
+    device, fake_bt.ble_device = fake_bt.ble_device, None
+    client.drop_link()
+    await settle(hass)
+    mask_started._last_sync_mono = time.monotonic() - LONG_AGO_SECONDS
+    await mask_started._async_tick(None)
+    assert state_of(hass, "binary_sensor", "treatment_running").state == "unknown"
+    if choice:
+        with pytest.raises(HomeAssistantError, match="could not be sent"):
+            await call(hass, "select", "select_option", "heat_level", option=choice)
+    assert state_of(hass, "select", "heat_level").state == shown
+    # An idle report ends it: the select shows the choice for the next session.
+    fake_bt.ble_device, client.preset_pos = device, 0
+    await mask_started.async_refresh_telemetry(keep_open=True)
+    assert state_of(hass, "select", "heat_level").state == (choice or "low")
+
+
 async def test_idle_mask_switched_off_stays_not_running(
     hass: HomeAssistant, goggles: Any, client: FakeGogglesGattClient, fake_bt: FakeBluetooth
 ) -> None:

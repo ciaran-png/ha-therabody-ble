@@ -8,6 +8,7 @@ from typing import Any
 
 from .const import (
     DEFAULT_DURATION_MINUTES,
+    HEAT_LEVELS,
     HEAT_LOW,
     MODE_SLEEP,
     VIB_WAVE,
@@ -66,7 +67,11 @@ class SmartGogglesState:
             return self.pending[setting]
         if self.is_running and setting in self.reported:
             return self.reported[setting]
-        return getattr(self, f"selected_{setting}")
+        chosen = getattr(self, f"selected_{setting}")
+        if setting == "heat" and self.is_running is None and self.last_known_running:
+            # Contact was lost during a treatment. Never look cooler than the mask last said.
+            return max(chosen, self.reported.get("heat", chosen), key=HEAT_LEVELS.index)
+        return chosen
 
     @property
     def hr_sensor_shown(self) -> bool:
