@@ -57,7 +57,11 @@ The start, stop and state handling was reworked after version 0.1.0. These chang
 
 ### 1. Install
 
-**HACS (recommended)**
+**Marketplace (Home Assistant 2026.11 and newer)**
+
+The Marketplace is built in and takes the place of HACS. Go to **Settings > Marketplace**, choose **Add from link** and enter `https://github.com/ciaran-png/ha-therabody-ble`. Adding a repository this way needs the Marketplace to be connected to GitHub. Then open **Therabody SmartGoggles BLE** and select **Install**. A new install goes straight to setup, without a restart. Updates still need one.
+
+**HACS (Home Assistant 2026.8 to 2026.10)**
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ciaran-png&repository=ha-therabody-ble&category=integration)
 
@@ -65,7 +69,7 @@ The start, stop and state handling was reworked after version 0.1.0. These chang
 2. Open **Therabody SmartGoggles BLE** in HACS and select **Download**.
 3. Restart Home Assistant.
 
-Once the integration is in the HACS default list, searching HACS finds it directly.
+Once the integration is in the HACS default list, searching the Marketplace or HACS finds it directly.
 
 **Manual**
 
@@ -217,7 +221,7 @@ automation:
 
 1. If a treatment is running, stop it first.
 2. Open **Settings > Devices and services > Therabody SmartGoggles BLE**, open the three-dots menu of the mask and choose **Delete**. This also deletes its saved settings and, with the last mask, the card's dashboard resource.
-3. Remove it in HACS (or delete `config/custom_components/therabody_ble`) and restart Home Assistant.
+3. Remove it in the Marketplace or HACS (or delete `config/custom_components/therabody_ble`) and restart Home Assistant.
 4. Delete the cards you placed on dashboards.
 
 ## Wire Protocol
