@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1, 2026-12-28
+
+- Packaging only: `hacs.json` now holds just the name and the oldest supported Home Assistant version. How the mask is read and controlled is the same as in 0.1.0.
+
 ## 0.1.0, 2026-12-22
 
 - First release. Local Bluetooth control of Therabody SmartGoggles (2nd Gen, tested on hardware; 1st Gen expected to work, untested) through local adapters and ESPHome Bluetooth proxies.
