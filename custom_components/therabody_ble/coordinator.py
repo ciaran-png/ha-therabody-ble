@@ -58,6 +58,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
 
 from .const import (
     CONF_LOCAL_NAME,
@@ -312,7 +313,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 await task
         async with self._lock:
             await self._async_disconnect()
-        await self._store.async_save(self.state.to_store_dict())
+        await self._async_save()
 
     async def _async_on_hass_stop(self, _event: Event) -> None:
         self._stop_unsub = None
@@ -500,6 +501,13 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
         if not self._stopping:
             self._schedule_background_poll()
 
+    async def _async_save(self) -> None:
+        """Save now. Home Assistant 2027.1 raises a failed write; it must not stop an unload."""
+        try:
+            await self._store.async_save(self.state.to_store_dict())
+        except WriteError as err:
+            _LOGGER.error("Could not save the SmartGoggles state: %s", err)
+
     def _save_soon(self) -> None:
         self._store.async_delay_save(self.state.to_store_dict, _SAVE_DELAY_SECONDS)
 
@@ -560,7 +568,7 @@ class SmartGogglesCoordinator(DataUpdateCoordinator[SmartGogglesState]):
                 self.state.hardware_version = decoded.hardware_version
             self.state.firmware_version = decoded.firmware_version
             self._update_device_registry_versions()
-            self.hass.async_create_task(self._store.async_save(self.state.to_store_dict()))
+            self.hass.async_create_task(self._async_save())
             self.async_set_updated_data(self.state)
             return
 

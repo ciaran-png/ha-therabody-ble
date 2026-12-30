@@ -4,10 +4,14 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any
+from unittest.mock import patch
 
 from bleak.exc import BleakError
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
+from homeassistant.util.file import WriteError
 import pytest
 
 from custom_components.therabody_ble.models import SmartGogglesState
@@ -35,6 +39,21 @@ async def test_unload_releases_the_link_and_the_callback(
     assert client.is_connected is False
     assert fake_bt.callbacks == []
     assert client.frames(UPLOAD, CONTROL) == []
+
+
+async def test_unload_when_the_storage_cannot_be_written(
+    hass: HomeAssistant,
+    fake_bt: FakeBluetooth,
+    client: FakeGogglesGattClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Home Assistant 2027.1 raises a failed direct save. Earlier releases only log it."""
+    entry = await setup_goggles(hass, fake_bt)
+    no_space = WriteError("No space left on device")
+    with patch.object(Store, "_async_write_data", side_effect=no_space):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert "No space left on device" in caplog.text
 
 
 async def test_idle_link_is_released_and_a_running_one_is_polled(

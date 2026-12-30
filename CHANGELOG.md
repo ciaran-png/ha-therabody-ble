@@ -19,6 +19,7 @@ These changes are covered by automated tests against a simulated mask. They have
 - Diagnostics no longer contain the hardware address of a mask that was added before its name was received.
 - The setup texts say to close the Therabody app.
 - README: a safety section, what each state means, and corrected setup, entity and card notes. The protocol notes now mark what is verified, inferred or not recorded.
+- When Home Assistant cannot write to its storage folder, a mask can still be reloaded, disabled and removed without a restart. Home Assistant 2027.1 raises this error; earlier releases only log it.
 - Nearest receiver and its room always belong together. Icons for charging, range and faults follow the state. Error messages can be translated.
 
 ## 0.1.1, 2026-12-28
