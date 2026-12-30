@@ -177,6 +177,9 @@
     "heart_rate_not_sent": {
       "message": "The heart rate sensor setting is saved, but it could not be sent to the goggles."
     },
+    "heart_rate_unconfirmed": {
+      "message": "The heart rate sensor setting is saved and was sent, but the goggles did not confirm it. Until they do, the switch shows what they last reported."
+    },
     "integration_stopping": {
       "message": "The SmartGoggles integration is shutting down, so this was not completed or not confirmed. If a treatment is running, press the power button on the goggles."
     },

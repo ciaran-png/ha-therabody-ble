@@ -525,11 +525,11 @@ button:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline
         statusHtml = `Lost contact, last known <span class="em">running</span>${seenAgo ? ` &middot; seen ${esc(seenAgo)}` : ""}`;
       } else if (running) {
         const where = room ? ` in <span class="em">${esc(room)}</span>` : "";
-        // The mask does not report a length, so there is a total only for sessions sent from here.
-        const total = Number(st("running").attributes?.session_minutes);
-        const totalTxt = Number.isFinite(total) && total > 0 ? ` / ${total}:00` : "";
-        const timeTxt = BAD.has(elapsedRaw) ? "" : ` &middot; ${esc(fmtTime(elapsedRaw))}${totalTxt}`;
-        statusHtml = `<span class="em">${esc(modeTitle)}</span> running${where}${timeTxt}`;
+        const timeTxt = BAD.has(elapsedRaw) ? "" : ` &middot; ${esc(fmtTime(elapsedRaw))}`;
+        // The mask does not report a length, so this is never shown as the end of the elapsed time.
+        const minutes = Number(st("running").attributes?.sent_minutes);
+        const sentTxt = Number.isFinite(minutes) && minutes > 0 ? ` &middot; ${minutes} min sent` : "";
+        statusHtml = `<span class="em">${esc(modeTitle)}</span> running${where}${timeTxt}${sentTxt}`;
       } else if (charging) {
         statusHtml = `<span class="em">Charging</span>${room ? ` in <span class="em">${esc(room)}</span>` : ""}`;
       } else if (inRange && unsure) {

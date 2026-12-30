@@ -123,18 +123,32 @@ async def test_heart_rate_switch_reaches_a_running_mask(
     assert client.frames(UPLOAD, CONTROL) == []
 
 
-async def test_session_length_is_known_only_for_a_session_sent_from_here(
+async def test_sent_length_is_known_only_for_a_session_sent_from_here(
     hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
 ) -> None:
     await setup_goggles(hass, fake_bt)  # Runs already, started on the mask.
     running = state_of(hass, "binary_sensor", "treatment_running")
-    assert running.state == "on" and "session_minutes" not in running.attributes
+    assert running.state == "on" and "sent_minutes" not in running.attributes
     await call(hass, "number", "set_value", "duration", value=20)
     running = state_of(hass, "binary_sensor", "treatment_running")
-    assert running.attributes["session_minutes"] == 20
+    assert running.attributes["sent_minutes"] == 20
     await call(hass, "button", "press", "stop_session")
     running = state_of(hass, "binary_sensor", "treatment_running")
-    assert running.state == "off" and "session_minutes" not in running.attributes
+    assert running.state == "off" and "sent_minutes" not in running.attributes
     await call(hass, "button", "press", "start_session")
     running = state_of(hass, "binary_sensor", "treatment_running")
-    assert running.attributes["session_minutes"] == 20
+    assert running.attributes["sent_minutes"] == 20
+
+
+async def test_length_that_the_mask_never_took_is_only_shown_as_sent(
+    hass: HomeAssistant, fake_bt: FakeBluetooth, client: FakeGogglesGattClient
+) -> None:
+    """The reports look the same either way, so nothing may say how long the mask will run."""
+    await setup_goggles(hass, fake_bt)
+    await call(hass, "button", "press", "start_session")
+    client.ignore_upload = client.ignore_start = True
+    await call(hass, "number", "set_value", "duration", value=5)
+    assert client._uploaded == upload_frame("sleep", "low", "wave", 15)
+    running = state_of(hass, "binary_sensor", "treatment_running")
+    ours = {key: value for key, value in running.attributes.items() if "minutes" in key}
+    assert ours == {"sent_minutes": 5}

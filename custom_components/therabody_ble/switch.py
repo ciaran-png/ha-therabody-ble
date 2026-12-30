@@ -33,7 +33,7 @@ class SmartGogglesHeartRateSwitch(SmartGogglesEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool:
-        return self.coordinator.state.hr_sensor_enabled
+        return self.coordinator.state.hr_sensor_shown
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self.coordinator.async_set_hr_enabled(True)

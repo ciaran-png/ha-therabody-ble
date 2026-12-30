@@ -8,6 +8,7 @@ from typing import Any
 
 from .const import (
     DEFAULT_DURATION_MINUTES,
+    HEAT_LEVELS,
     HEAT_LOW,
     MODE_SLEEP,
     VIB_WAVE,
@@ -32,8 +33,9 @@ class SmartGogglesState:
     is_running: bool | None = None
     # What the last status report said, kept while is_running is unknown.
     last_known_running: bool = False
-    # Minutes sent with the running session; None if it was not started from here.
-    session_minutes: int | None = None
+    # Minutes sent with the last start frame of the running session; None if none was sent
+    # from here. The mask does not report a length, so this never says that it took it over.
+    sent_minutes: int | None = None
     # What the user chose here, used by Start and saved.
     selected_mode: str = MODE_SLEEP
     selected_heat: str = HEAT_LOW
@@ -43,6 +45,8 @@ class SmartGogglesState:
     reported: dict[str, str] = field(default_factory=dict)
     pending: dict[str, str] = field(default_factory=dict)
     hr_sensor_enabled: bool = True
+    # What a running mask last said about the sensor. None while idle or if it does not say.
+    hr_sensor_reported: bool | None = None
     heat_temperature: int | None = None
     elapsed_seconds: int | None = None
     active_chamber: int | None = None
@@ -63,7 +67,18 @@ class SmartGogglesState:
             return self.pending[setting]
         if self.is_running and setting in self.reported:
             return self.reported[setting]
-        return getattr(self, f"selected_{setting}")
+        chosen = getattr(self, f"selected_{setting}")
+        if setting == "heat" and self.is_running is None and self.last_known_running:
+            # Contact was lost during a treatment. Never look cooler than the mask last said.
+            return max(chosen, self.reported.get("heat", chosen), key=HEAT_LEVELS.index)
+        return chosen
+
+    @property
+    def hr_sensor_shown(self) -> bool:
+        """The heart rate sensor to show: as the mask reports it, else as chosen."""
+        if self.hr_sensor_reported is not None:
+            return self.hr_sensor_reported
+        return self.hr_sensor_enabled
 
     def to_store_dict(self) -> dict[str, Any]:
         """Serialize fields persisted across Home Assistant restarts."""

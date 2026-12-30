@@ -121,7 +121,7 @@ class StatusReport:
     active_mode: str | None
     vibration_mode: str
     motor_levels: tuple[int, int, int, int]
-    is_hr_enabled: bool
+    is_hr_enabled: bool | None  # None if the frame does not carry it.
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,7 +378,7 @@ def decode_notification(raw: bytes | bytearray) -> DecodedNotification | None:
         running = preset_pos != 0
         mode_index = preset_pos & 0x7F
         motors = (data[15], data[16], data[17], data[18])
-        hr_on = (data[19] == 2) if len(data) > 19 else False
+        hr_on = (data[19] == 2) if len(data) > 19 else None
         return StatusReport(
             battery_level=battery,
             is_charging=charging,

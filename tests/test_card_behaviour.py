@@ -60,8 +60,8 @@ def test_unknown_is_not_shown_as_ready_or_off(card: dict[str, Any]) -> None:
     assert "may still be running" in card["lost"]["note"]
 
 
-def test_total_time_only_for_a_session_sent_from_here(card: dict[str, Any]) -> None:
-    assert card["running"]["status"] == "Sleep running | 12:00 / 15:00"
+def test_length_is_shown_as_sent_and_only_for_a_session_sent_from_here(card: dict[str, Any]) -> None:
+    assert card["running"]["status"] == "Sleep running | 12:00 | 15 min sent"
     assert card["maskStarted"]["status"] == "Sleep running | 12:00"
 
 

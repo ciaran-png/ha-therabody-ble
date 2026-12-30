@@ -78,7 +78,7 @@ class FakeGogglesGattClient:
         self.chamber = 1
         self.charging = 0
         self.fault = 0
-        self.heart_rate_byte = 2
+        self.heart_rate_byte: int | None = 2  # None: the reports leave it out.
         self.button_clicks = 3
         self._uploaded: bytes | None = None
         # How it misbehaves.
@@ -125,8 +125,10 @@ class FakeGogglesGattClient:
             payload = [
                 *head, 0x0F if self.motor else 0, int(self.heat_celsius > 0), self.heat_celsius,
                 self.elapsed >> 8, self.elapsed & 0xFF, self.chamber, clicks, self.preset_pos,
-                *[self.motor] * 4, self.heart_rate_byte,
+                *[self.motor] * 4,
             ]
+            if self.heart_rate_byte is not None:
+                payload.append(self.heart_rate_byte)
         else:
             payload = [*head, 0, 0, 0, 0, 0, 0, clicks, 0, 0, 0, 0, 0, 0]
         self._emit(STATUS, bytes(payload))
@@ -154,7 +156,8 @@ class FakeGogglesGattClient:
         elif cmd == CONTROL:
             self._control(data)
         elif cmd == HEART_RATE:
-            self.heart_rate_byte = 2 if data[4] else 1
+            if self.heart_rate_byte is not None:
+                self.heart_rate_byte = 2 if data[4] else 1
         elif cmd == STATUS:
             if self._stop_pending:
                 self.polls_until_stopped -= 1
